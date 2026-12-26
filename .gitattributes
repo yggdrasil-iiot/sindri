@@ -1,0 +1,5 @@
+* text=auto eol=lf
+# Signed or hash-pinned files published by Bifrost and Forseti, kept byte for byte.
+fixtures/** -text
+sindri/schemas/occupancy-1.0.0.schema.json -text
+sindri/schemas/incident-1.0.0.schema.json -text
