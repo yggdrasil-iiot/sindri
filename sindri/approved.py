@@ -38,17 +38,17 @@ class Approved:
     incident: dict
 
 
-def _keys(path: Path) -> dict[str, list]:
-    keys: dict[str, list] = {}
+def keys(path: Path) -> dict[str, list]:
+    found: dict[str, list] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             entry = json.loads(line)
-            keys.setdefault(entry["principal"], []).append(load_der_public_key(base64.b64decode(entry["publicKey"])))
-    return keys
+            found.setdefault(entry["principal"], []).append(load_der_public_key(base64.b64decode(entry["publicKey"])))
+    return found
 
 
-def _signed_by(principal: str, keys: dict[str, list], envelope: dict, message: bytes) -> bytes:
-    for key in keys.get(principal, []):
+def signed_by(principal: str, trusted: dict[str, list], envelope: dict, message: bytes) -> bytes:
+    for key in trusted.get(principal, []):
         for signature in envelope["signatures"]:
             try:
                 key.verify(base64.b64decode(signature["sig"]), message)
@@ -84,9 +84,9 @@ def load(release: Path, approval: Path, trusted_keys: Path) -> Approved:
         if envelope["payloadType"] != PAYLOAD_TYPE or statement["predicateType"] != APPROVAL:
             raise ApprovalError("not a Bifrost mapping approval")
         message = f"DSSEv1 {len(PAYLOAD_TYPE)} {PAYLOAD_TYPE} {len(body)} ".encode() + body
-        keys = _keys(trusted_keys)
-        if _signed_by(predicate["proposedBy"], keys, envelope, message) == \
-                _signed_by(predicate["approvedBy"], keys, envelope, message):
+        trusted = keys(trusted_keys)
+        if signed_by(predicate["proposedBy"], trusted, envelope, message) == \
+                signed_by(predicate["approvedBy"], trusted, envelope, message):
             raise ApprovalError("one key signed as proposer and as approver")
         digests = {s["name"]: s["digest"]["sha256"] for s in statement["subject"]}
 

@@ -32,6 +32,17 @@ Sindri는 작은 MES(제조 실행 시스템)입니다. 작업지시, 스테이�
 
 시험은 이름을 붙인 106개 시점(기록 중 88, 내보내기 중 18)에서 프로세스를 강제 종료하고 다시 실행합니다. 그 뒤 중단 없이 실행한 결과와 바이트가 같은지 확인합니다.
 
+## 작업 허가
+
+`issue-permit` 명령은 `unitId`와 `equipment`를 받아 차량이 지금 서 있는 스테이션의 공구에 대한 작업 허가를 발급합니다. 그 공구의 작업이 적힌 실행 중 작업지시와, 그 스테이션에 도착해 아직 떠나지 않은 방문이 있어야 발급됩니다. 도착 사건과 공구의 조합 하나에 작업 허가는 한 번만 발급합니다. 작업 허가는 `permits.jsonl`에 한 줄에 CloudEvents 1.0 사건 하나로 내보내며, 작업 허가가 없으면 이 파일을 만들지 않습니다. 사건의 `type`은 `sindri.work-permit.recorded`, `source`는 `urn:sindri:<stream>`, `dataschema`는 `urn:bifrost:schema:work-permit:1.0.0`입니다. `data` 필드에는 `orderId`, `unitId`, `equipment`, `joiningProcessId`, `arrivalEventId`만 들어갑니다.
+
+`attest` 명령은 Bifrost `command-proposal/v3` DSSE 봉투의 페이로드 바이트를 그대로 둔 채 제안자 서명 옆에 Sindri의 Ed25519 서명을 더해 공동 서명합니다. 서명 전에는 제안자 서명이 하나뿐이고 유효하며, 신뢰 키 파일에 등록되어 있고 Sindri 키가 아닌지 확인합니다. 이어서 `approvedBy`, 스트림, 기록에 있는 작업 허가와 바이트가 같은지, 대상 설비와 `joiningProcessId`, 만료 여부, 차량 이탈 여부를 검증합니다. 공동 서명은 `journal.jsonl`에 기록하고 동기화한 뒤에 출력 파일로 씁니다. 작업 허가 하나는 명령 하나에만 유효하며, 거부된 제안은 아무것도 기록하지 않고 종료 코드 1로 끝납니다. 완전히 같은 제안을 다시 보내면 새로 기록하지 않고 같은 서명을 돌려줍니다. 명령이 실제 설비에 도달할지 결정하는 일은 Sindri가 아니라 Bifrost가 맡습니다.
+
+```bash
+python -m sindri --data data $RELEASE export --out out
+python -m sindri --data data $RELEASE attest proposal.json --as sindri --key sindri.key --out signed.json
+```
+
 ## 계보
 
 코일 → 패널 → 차체를 EPCIS 2.0의 `ObjectEvent`와 `TransformationEvent` 필드 이름으로 기록합니다. 형식은 `sindri/schemas/genealogy-1.0.0.schema.json`입니다.
@@ -60,7 +71,7 @@ python -m pytest
 
 ## 내보내는 파일
 
-`occupancy.jsonl`(점유), `incidents.jsonl`(품질 사건), `genealogy.jsonl`(계보)을 내보냅니다. 한 줄이 CloudEvents 1.0 사건 하나입니다. `time`은 일어난 시각, 확장 속성 `knownat`은 Sindri가 접수한 시각입니다.
+`occupancy.jsonl`(점유), `incidents.jsonl`(품질 사건), `genealogy.jsonl`(계보), `permits.jsonl`(작업 허가)을 내보냅니다. 한 줄이 CloudEvents 1.0 사건 하나입니다. `time`은 일어난 시각, 확장 속성 `knownat`은 Sindri가 접수한 시각입니다.
 
 점유와 품질 사건의 본문은 Forseti가 발행한 스키마를 따릅니다. 이 저장소에 있는 스키마 사본은 승인된 바인딩에 적힌 SHA-256과 같아야 합니다.
 

@@ -6,13 +6,15 @@ import argparse
 import heapq
 import json
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 from sindri import approved
+from sindri.attest import attest
 from sindri.export import export
-from sindri.journal import Journal, JournalError
-from sindri.plant import Plant, Refused, millis
+from sindri.journal import Journal, JournalError, replace_file
+from sindri.plant import Plant, Refused, millis, stamp
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict:
@@ -71,6 +73,12 @@ def main(argv: list[str] | None = None) -> int:
     verbs.add_parser("export", help="write the files other systems read").add_argument("--out", type=Path, required=True)
     verbs.add_parser("trace", help="what a material is made of and went into").add_argument("material")
     verbs.add_parser("hold", help="units in the station of an incident").add_argument("incident")
+    verb = verbs.add_parser("attest", help="co-sign a command that carries one of our work permits")
+    verb.add_argument("proposal", type=Path)
+    verb.add_argument("--as", dest="principal", required=True, help="the name our key is registered under")
+    verb.add_argument("--key", type=Path, required=True, help="our Ed25519 private key, PKCS#8 in Base64")
+    verb.add_argument("--at", help="when the proposal was received; now if left out")
+    verb.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     journal = None
     try:
@@ -83,6 +91,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{_apply(plant, journal, args.files)} recorded", file=sys.stderr)
         elif args.verb == "export":
             print(json.dumps(export(journal.entries, rules.stream, args.out)))
+        elif args.verb == "attest":
+            at = args.at or stamp(time.time_ns() // 1_000_000)
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            replace_file(args.out, attest(plant, journal, args.proposal.read_bytes(), args.principal, args.key, args.trusted_keys, at))
         elif args.verb == "trace":
             print(json.dumps(_trace(plant, args.material)))
         else:

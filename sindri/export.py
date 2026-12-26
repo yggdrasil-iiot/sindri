@@ -6,32 +6,44 @@ earliest moment a reader could have had it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 from sindri.journal import encode, replace_file
 from sindri.plant import millis, stamp
 
-FILES = {"occupancy": "occupancy.jsonl", "incident": "incidents.jsonl", "genealogy": "genealogy.jsonl"}
+FILES = {"occupancy": "occupancy.jsonl", "incident": "incidents.jsonl", "genealogy": "genealogy.jsonl",
+         "permit": "permits.jsonl"}
 _SCHEMA = {"occupancy": "urn:forseti:schema:occupancy:1.0.0", "incident": "urn:forseti:schema:incident:1.0.0",
-           "genealogy": "urn:sindri:schema:genealogy:1.0.0"}
+           "genealogy": "urn:sindri:schema:genealogy:1.0.0", "permit": "urn:bifrost:schema:work-permit:1.0.0"}
+_EVENT = {"permit": "work-permit"}
 
 
-def _time(kind: str, data: dict) -> str:
+def _time(kind: str, data: dict, known: str) -> str:
+    if kind == "permit":
+        return known
     return data["eventTime"] if kind == "genealogy" else stamp(data["revisionEventTime" if kind == "incident" else "eventTime"])
 
 
-def export(entries: list[dict], stream: str, folder: Path) -> dict[str, int]:
-    lines: dict[str, list[bytes]] = {kind: [] for kind in FILES}
+def events(entries: list[dict], stream: str) -> Iterator[tuple[str, bytes]]:
+    """Kind and bytes of every event. The same journal gives the same bytes, so a reader can hand them back to us."""
     for number, entry in enumerate(entries, 1):
         for part, record in enumerate(entry["records"], 1):
             kind, data = record["type"], record["data"]
             if kind not in FILES:
                 continue
-            lines[kind].append(encode({
-                "specversion": "1.0", "id": f"{number:08d}-{part}", "source": f"urn:sindri:{stream}", "type": f"sindri.{kind}.recorded",
-                "time": _time(kind, data), "knownat": stamp(millis(entry["command"]["receivedAt"])), "dataschema": _SCHEMA[kind],
-                "datacontenttype": "application/json", "data": data}) + b"\n")
+            known = stamp(millis(entry["command"]["receivedAt"]))
+            yield kind, encode({
+                "specversion": "1.0", "id": f"{number:08d}-{part}", "source": f"urn:sindri:{stream}", "type": f"sindri.{_EVENT.get(kind, kind)}.recorded",
+                "time": _time(kind, data, known), "knownat": known, "dataschema": _SCHEMA[kind],
+                "datacontenttype": "application/json", "data": data})
+
+
+def export(entries: list[dict], stream: str, folder: Path) -> dict[str, int]:
+    lines: dict[str, list[bytes]] = {kind: [] for kind in FILES if kind != "permit"}  # that file exists once a permit does
+    for kind, event in events(entries, stream):
+        lines.setdefault(kind, []).append(event + b"\n")
     folder.mkdir(parents=True, exist_ok=True)
-    for kind, name in FILES.items():
-        replace_file(folder / name, b"".join(lines[kind]))
+    for kind in lines:
+        replace_file(folder / FILES[kind], b"".join(lines[kind]))
     return {FILES[kind]: len(v) for kind, v in lines.items()}

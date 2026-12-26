@@ -79,6 +79,8 @@ class Plant:
         self._visit_of: dict[str, dict] = {}    # event id -> its visit
         self._events = 0
         self.incidents: dict[str, list[dict]] = {}
+        self.permits: dict[tuple[str, str], dict] = {}   # (arrival event, tool) -> work permit
+        self.attested: dict[tuple[str, str], dict] = {}  # the same key -> the one command co-signed for that permit
         self.genealogy = Genealogy()
 
     # -- commands ------------------------------------------------------------------------------------
@@ -100,6 +102,8 @@ class Plant:
             "arrive": (self._arrive, {"unitId", "station", "scannedAt"}),
             "depart": (self._depart, {"unitId", "station", "scannedAt"}),
             "correct-departure": (self._correct_departure, {"eventId", "scannedAt"}),
+            "issue-permit": (self._issue_permit, {"unitId", "equipment"}),
+            "attest-command": (self._attest, {"arrivalEventId", "equipment", "payloadSha256"}),
             "report-incident": (self._report, {"incidentId", "source", "equipment", "kind", "detectedAt", "suspectFrom",
                                                "suspectTo", "evidenceRef"}),
             "revise-incident": (self._revise, {"incidentId", "suspectFrom", "suspectTo"}),
@@ -111,7 +115,7 @@ class Plant:
         need(handler, f"unknown op {command['op']!r}")
         optional = {"operations"} & command.keys() if command["op"] == "create-order" else set()
         need(command.keys() == _COMMON | fields | optional, f"{command['op']} takes exactly {sorted(_COMMON | fields)}")
-        for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment"):
+        for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment", "arrivalEventId", "payloadSha256"):
             need(isinstance(command.get(name, ""), str), f"{name} is a text")
         now = millis(command["receivedAt"])
         need(now >= self.clock, "receivedAt is earlier than the command before it")
@@ -135,6 +139,10 @@ class Plant:
                     self._apply_occupancy(data)
                 case "incident":
                     self.incidents.setdefault(data["incidentId"], []).append(data)
+                case "permit":
+                    self.permits[data["arrivalEventId"], data["equipment"]] = data
+                case "attestation":
+                    self.attested[data["arrivalEventId"], data["equipment"]] = data
                 case "genealogy":
                     self.genealogy.apply(data)
 
@@ -182,6 +190,30 @@ class Plant:
         order = self._known_order(c["orderId"], "Running")
         need(not self._open(unitId=order["unitId"]), f"unit {order['unitId']} is still in a station")
         return [self._order(order, "Ended", now)]
+
+    # -- work permits --------------------------------------------------------------------------------
+    # A tool may run a joining process for the unit that stands at it, once per visit.
+
+    def _issue_permit(self, c: dict, now: int) -> list[dict]:
+        unit, tool = c["unitId"], c["equipment"]
+        need(unit in self.order_of, f"unit {unit} has no order")
+        order = self._known_order(self.order_of[unit], "Running")
+        process = next((o["joiningProcessId"] for o in order.get("operations", []) if o["equipment"] == tool), None)
+        need(process, f"order {order['orderId']} has no operation for {tool}")
+        visit = self._open(unitId=unit, readPoint=tool.rpartition(":")[0])
+        need(visit, f"unit {unit} is not at {tool}")
+        arrival = visit["arrival"]["eventId"]
+        need((arrival, tool) not in self.permits, f"{tool} already has a permit for this visit")
+        return [{"type": "permit", "data": {"orderId": order["orderId"], "unitId": unit, "equipment": tool, "joiningProcessId": process,
+                                            "arrivalEventId": arrival}}]
+
+    def _attest(self, c: dict, now: int) -> list[dict]:
+        permit = self.permits.get((c["arrivalEventId"], c["equipment"]))
+        need(permit, "no such work permit")
+        need((c["arrivalEventId"], c["equipment"]) not in self.attested, "another command was co-signed for this permit")
+        need(self._visit_of[permit["arrivalEventId"]]["departure"] is None, f"unit {permit['unitId']} has left")
+        need(re.fullmatch("[0-9a-f]{64}", c["payloadSha256"]), "payloadSha256 is a SHA-256")
+        return [{"type": "attestation", "data": {k: c[k] for k in ("arrivalEventId", "equipment", "payloadSha256")}}]
 
     # -- station visits ------------------------------------------------------------------------------
 
