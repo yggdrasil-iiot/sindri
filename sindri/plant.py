@@ -109,7 +109,8 @@ class Plant:
                                             "outputQuantityList"}),
         }.get(command["op"], (None, None))
         need(handler, f"unknown op {command['op']!r}")
-        need(command.keys() == _COMMON | fields, f"{command['op']} takes exactly {sorted(_COMMON | fields)}")
+        optional = {"operations"} & command.keys() if command["op"] == "create-order" else set()
+        need(command.keys() == _COMMON | fields | optional, f"{command['op']} takes exactly {sorted(_COMMON | fields)}")
         for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment"):
             need(isinstance(command.get(name, ""), str), f"{name} is a text")
         now = millis(command["receivedAt"])
@@ -141,14 +142,31 @@ class Plant:
     # State names from OPC UA Job Control (OPC 10031-4).
 
     @staticmethod
-    def _order(order_id: str, unit: str, state: str, now: int) -> dict:
-        return {"type": "order", "data": {"orderId": order_id, "unitId": unit, "state": state, "at": now}}
+    def _order(order: dict, state: str, now: int) -> dict:
+        return {"type": "order", "data": {**order, "state": state, "at": now}}
+
+    def _operations(self, given: object) -> list[dict]:
+        """The joining process each tool must run for this unit. A tool is an approved equipment directly in a station."""
+        need(isinstance(given, list) and given, "operations is a list with at least one entry")
+        for operation in given:
+            need(isinstance(operation, dict) and operation.keys() == {"equipment", "joiningProcessId"}
+                 and all(isinstance(v, str) and v for v in operation.values()),
+                 "an operation takes exactly equipment and joiningProcessId, both texts")
+            tool = operation["equipment"]
+            need(tool in self.approved.equipment and tool.rpartition(":")[0] in self.approved.stations,
+                 f"{tool} is not an approved tool of a station")
+        tools = [operation["equipment"] for operation in given]
+        need(len(set(tools)) == len(tools), "one tool has two operations")
+        return given
 
     def _create_order(self, c: dict, now: int) -> list[dict]:
         need(c["orderId"] and c["orderId"] not in self.orders, f"order {c['orderId']} exists")
         need(self._unit_id.fullmatch(c["unitId"]), f"{c['unitId']} is not a unit id of this line")
         need(c["unitId"] not in self.order_of, f"unit {c['unitId']} already has an order")
-        return [self._order(c["orderId"], c["unitId"], "NotAllowedToStart", now)]
+        order = {"orderId": c["orderId"], "unitId": c["unitId"]}
+        if "operations" in c:
+            order["operations"] = self._operations(c["operations"])
+        return [self._order(order, "NotAllowedToStart", now)]
 
     def _known_order(self, order_id: str, *states: str) -> dict:
         order = self.orders.get(order_id)
@@ -158,12 +176,12 @@ class Plant:
 
     def _release_order(self, c: dict, now: int) -> list[dict]:
         order = self._known_order(c["orderId"], "NotAllowedToStart")
-        return [self._order(c["orderId"], order["unitId"], "AllowedToStart", now)]
+        return [self._order(order, "AllowedToStart", now)]
 
     def _end_order(self, c: dict, now: int) -> list[dict]:
         order = self._known_order(c["orderId"], "Running")
         need(not self._open(unitId=order["unitId"]), f"unit {order['unitId']} is still in a station")
-        return [self._order(c["orderId"], order["unitId"], "Ended", now)]
+        return [self._order(order, "Ended", now)]
 
     # -- station visits ------------------------------------------------------------------------------
 
@@ -188,7 +206,7 @@ class Plant:
                 need(v["departure"]["eventTime"] <= at, "scanned before an earlier visit ended")
         seq = 1 + sum(v["arrival"]["readPoint"] == station for v in self.visits)
         event = self._event(1, bizStep=ARRIVING, readPoint=station, unitId=unit, visitSeq=seq, eventTime=at, recordTime=now)
-        start = [self._order(order["orderId"], unit, "Running", now)] if order["state"] == "AllowedToStart" else []
+        start = [self._order(order, "Running", now)] if order["state"] == "AllowedToStart" else []
         return [*start, event]
 
     def _depart(self, c: dict, now: int) -> list[dict]:
