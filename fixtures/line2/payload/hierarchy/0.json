@@ -2,8 +2,8 @@
   "kind": "equipment-hierarchy",
   "schemaVersion": "2.23.0",
   "id": "line2-plant",
-  "version": "1.0.0",
-  "label": "Synthetic plant, line 2",
+  "version": "1.1.0",
+  "label": "Synthetic plant, line 2 and painted body store",
   "levelVocabulary": "opc-10030-1.00-isa95-equipment-element-level-enum",
   "nodes": [
     {
@@ -107,6 +107,96 @@
           "locator": {
             "kind": "text-line",
             "line": 8
+          }
+        }
+      ]
+    },
+    {
+      "equipmentInstanceId": "pbs",
+      "label": "Painted body store",
+      "equipmentLevel": "STORAGEZONE_8",
+      "parentEquipmentInstanceId": "synthetic-site",
+      "evidenceRefs": [
+        {
+          "artifactId": "hierarchy-plant-register",
+          "locator": {
+            "kind": "text-line",
+            "line": 9
+          }
+        }
+      ]
+    },
+    {
+      "equipmentInstanceId": "pbs-lane1",
+      "label": "Painted body store lane 1",
+      "equipmentLevel": "STORAGEUNIT_9",
+      "parentEquipmentInstanceId": "pbs",
+      "evidenceRefs": [
+        {
+          "artifactId": "hierarchy-plant-register",
+          "locator": {
+            "kind": "text-line",
+            "line": 10
+          }
+        }
+      ]
+    },
+    {
+      "equipmentInstanceId": "pbs-lane2",
+      "label": "Painted body store lane 2",
+      "equipmentLevel": "STORAGEUNIT_9",
+      "parentEquipmentInstanceId": "pbs",
+      "evidenceRefs": [
+        {
+          "artifactId": "hierarchy-plant-register",
+          "locator": {
+            "kind": "text-line",
+            "line": 11
+          }
+        }
+      ]
+    },
+    {
+      "equipmentInstanceId": "pbs-lane3",
+      "label": "Painted body store lane 3",
+      "equipmentLevel": "STORAGEUNIT_9",
+      "parentEquipmentInstanceId": "pbs",
+      "evidenceRefs": [
+        {
+          "artifactId": "hierarchy-plant-register",
+          "locator": {
+            "kind": "text-line",
+            "line": 12
+          }
+        }
+      ]
+    },
+    {
+      "equipmentInstanceId": "pbs-lane4",
+      "label": "Painted body store lane 4",
+      "equipmentLevel": "STORAGEUNIT_9",
+      "parentEquipmentInstanceId": "pbs",
+      "evidenceRefs": [
+        {
+          "artifactId": "hierarchy-plant-register",
+          "locator": {
+            "kind": "text-line",
+            "line": 13
+          }
+        }
+      ]
+    },
+    {
+      "equipmentInstanceId": "pbs-lift1",
+      "label": "Painted body store lift 1",
+      "equipmentLevel": "WORKUNIT_11",
+      "parentEquipmentInstanceId": "pbs",
+      "evidenceRefs": [
+        {
+          "artifactId": "hierarchy-plant-register",
+          "locator": {
+            "kind": "text-line",
+            "line": 14
           }
         }
       ]

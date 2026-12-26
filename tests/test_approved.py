@@ -21,7 +21,13 @@ def load(release):
 
 def test_the_published_release_is_approved(release):
     line = load(release)
-    assert line.stream == "line2" and len(line.stations) == 3 and len(line.equipment) == 7
+    assert line.stream == "line2" and len(line.stations) == 3 and len(line.equipment) == 13
+
+
+def test_the_painted_body_store_is_equipment_and_not_a_station(release):
+    line = load(release)
+    store = {e for e in line.equipment if ":pbs" in e}
+    assert len(store) == 6 and not store & set(line.stations)
 
 
 @pytest.mark.parametrize("name", [approved.HIERARCHY, approved.OCCUPANCY_BINDING, approved.INCIDENT_BINDING])
@@ -41,13 +47,13 @@ def _keys(release, change):
 
 
 def test_both_signatures_are_needed(release):
-    _keys(release, lambda keys: keys[:1])
+    _keys(release, lambda keys: [k for k in keys if k["principal"] == "proposer"])
     with pytest.raises(approved.ApprovalError, match="no signature of approver"):
         load(release)
 
 
 def test_one_key_cannot_sign_for_both(release):
-    _keys(release, lambda keys: [{**keys[0], "principal": k["principal"]} for k in keys])
+    _keys(release, lambda keys: [{**keys[1], "principal": k["principal"]} for k in keys])
     with pytest.raises(approved.ApprovalError, match="one key signed"):
         load(release)
 
