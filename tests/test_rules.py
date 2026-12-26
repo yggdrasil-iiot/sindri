@@ -155,3 +155,21 @@ def test_the_file_and_line_of_a_refused_command_are_named(tmp_path, capsys):
     assert sindri(tmp_path / "data", "apply", bad) == 1
     out = capsys.readouterr()
     assert out.out == "1\n" and "bad.jsonl:2: order WO-1 is NotAllowedToStart" in out.err
+
+
+@pytest.mark.parametrize("line", [
+    b'{"commandId":"1","receivedAt":"2026-11-09T00:00:01.000Z","op":["arrive"]}',
+    b'{"commandId":["1"],"receivedAt":"2026-11-09T00:00:01.000Z","op":"arrive"}',
+    b'{"receivedAt":"2026-11-09T00:00:01.000Z","op":"arrive"}',
+    b'{"commandId":"1","commandId":"2","receivedAt":"2026-11-09T00:00:01.000Z","op":"arrive"}',
+    b'{"commandId":"1","receivedAt":"2026-11-09T00:00:01.000Z","op":"receive-coils","happenedAt":"2026-11-09T00:00:01.000Z","epcList":["urn:sindri:coil:C1\\n"]}',
+    b'{"commandId":"1","receivedAt":"2026-11-09T00:00:01.000Z","op":"receive-coils","happenedAt":"2026-11-09T00:00:01.000Z","epcList":[1]}',
+    b'{"commandId":"1","receivedAt":"2026-11-09T00:00:01.000Z","op":"create-order","orderId":"\\ud800","unitId":"UNIT0000000000001"}',
+    b'\xff', b'[1]', b'', b'{"commandId":"1"',
+])
+def test_a_malformed_line_is_refused_and_nothing_is_recorded(tmp_path, capsys, line):
+    bad = tmp_path / "bad.jsonl"
+    bad.write_bytes(line + b"\n")
+    assert sindri(tmp_path / "data", "apply", bad) == 1
+    assert "refused: bad.jsonl:1: " in capsys.readouterr().err
+    assert (tmp_path / "data/journal.jsonl").read_bytes().count(b"\n") == 1, "only the header"

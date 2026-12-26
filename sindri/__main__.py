@@ -22,7 +22,7 @@ def _unique(pairs: list[tuple[str, object]]) -> dict:
 
 
 def _commands(path: Path) -> Iterator[tuple[int, str, dict]]:
-    with open(path, encoding="utf-8") as lines:
+    with open(path, "rb") as lines:
         for number, line in enumerate(lines, 1):
             where = f"{path.name}:{number}"
             try:

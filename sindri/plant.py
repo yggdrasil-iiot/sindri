@@ -48,6 +48,13 @@ def stamp(ms: int) -> str:
     return datetime.fromtimestamp(ms // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%S") + f".{ms % 1000:03d}Z"
 
 
+def _printable(value: object) -> bool:
+    """No text holds a line break, another control character or half a character."""
+    if isinstance(value, dict):
+        return all(_printable(k) and _printable(v) for k, v in value.items())
+    return all(map(_printable, value)) if isinstance(value, list) else not isinstance(value, str) or value.isprintable()
+
+
 def _schema(name: str, sha256: str | None = None) -> Draft202012Validator:
     raw = files("sindri").joinpath("schemas", name).read_bytes()
     if sha256 is not None and hashlib.sha256(raw).hexdigest() != sha256:
@@ -78,8 +85,11 @@ class Plant:
 
     def seen(self, command: dict) -> bool:
         """True if this very command is already recorded: a retry changes nothing."""
-        known = self.commands.get(command.get("commandId"))
-        need(known is None or known == encode(command), f"command id {command.get('commandId')} was used for another command")
+        need(_printable(command), "a text holds a character that cannot be printed")
+        for name in ("commandId", "op"):
+            need(isinstance(command.get(name), str) and command[name], f"{name} is a text")
+        known = self.commands.get(command["commandId"])
+        need(known is None or known == encode(command), f"command id {command['commandId']} was used for another command")
         return known is not None
 
     def decide(self, command: dict) -> list[dict]:
@@ -97,10 +107,9 @@ class Plant:
             "receive-coils": (self._receive_coils, {"happenedAt", "epcList"}),
             "transform": (self._transform, {"happenedAt", "inputEPCList", "inputQuantityList", "outputEPCList",
                                             "outputQuantityList"}),
-        }.get(command.get("op"), (None, None))
-        need(handler, f"unknown op {command.get('op')!r}")
+        }.get(command["op"], (None, None))
+        need(handler, f"unknown op {command['op']!r}")
         need(command.keys() == _COMMON | fields, f"{command['op']} takes exactly {sorted(_COMMON | fields)}")
-        need(isinstance(command["commandId"], str) and command["commandId"], "commandId is a text")
         for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment"):
             need(isinstance(command.get(name, ""), str), f"{name} is a text")
         now = millis(command["receivedAt"])
