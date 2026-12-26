@@ -1,0 +1,1 @@
+{"commandId": "swap-found", "receivedAt": "2026-11-09T00:02:00.000Z", "op": "correct-carriers", "happenedAt": "2026-11-09T00:00:55.000Z", "carried": [{"carrier": "urn:sindri:skid:SK01", "unit": "urn:sindri:unit:UNIT0000000000002"}, {"carrier": "urn:sindri:skid:SK02", "unit": "urn:sindri:unit:UNIT0000000000001"}]}

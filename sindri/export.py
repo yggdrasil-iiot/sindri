@@ -15,7 +15,7 @@ from sindri.plant import millis, stamp
 FILES = {"occupancy": "occupancy.jsonl", "incident": "incidents.jsonl", "genealogy": "genealogy.jsonl",
          "permit": "permits.jsonl"}
 _SCHEMA = {"occupancy": "urn:forseti:schema:occupancy:1.0.0", "incident": "urn:forseti:schema:incident:1.0.0",
-           "genealogy": "urn:sindri:schema:genealogy:1.0.0", "permit": "urn:bifrost:schema:work-permit:1.0.0"}
+           "genealogy": "urn:sindri:schema:genealogy:1.1.0", "permit": "urn:bifrost:schema:work-permit:1.0.0"}
 _EVENT = {"permit": "work-permit"}
 
 

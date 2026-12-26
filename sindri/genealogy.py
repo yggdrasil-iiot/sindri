@@ -2,10 +2,13 @@
 
 A link is *confirmed* when both ends were read one by one and the event leaves no choice: it had one
 input, or it had one output, which then holds every input. Any other link, and any link through a lot,
-is a *candidate*. A path is confirmed when all its links are.
+is a *candidate*. A path is confirmed when all its links are. Paint reaches a body through the skid it
+sat on; ``carriers`` says how sure that is.
 """
 
 from __future__ import annotations
+
+from sindri.carriers import Carriers
 
 COIL = "urn:sindri:coil:"
 
@@ -25,11 +28,16 @@ class Genealogy:
         self._used: set[str] = set()          # items that went into something; a coil is used many times
         self._left: dict[str, int] = {}       # lot -> pieces not used yet
         self._links: dict[str, dict[str, bool]] = {}  # material -> what was made of it -> confirmed
+        self.colours: dict[str, str] = {}     # paint batch -> its colour
+        self.models: dict[str, str] = {}      # body -> its model, if it was given one
+        self.carriers = Carriers()
+        self._paint: dict[str, dict[str, bool]] | None = {}  # None: to be worked out again
 
     def problem(self, event: dict) -> str | None:
         """Why the event cannot follow the recorded ones, or None. An output must be new, so no cycle can form."""
         if event["type"] == "ObjectEvent":
-            return next((f"{m} is already recorded" for m in event["epcList"] if m in self._known), None)
+            received = event["epcList"] if "epcList" in event else [q["epcClass"] for q in event["quantityList"]]
+            return next((f"{m} is already recorded" for m in received if m in self._known), None)
         lots = event.get("inputQuantityList", []), event.get("outputQuantityList", [])
         if any(len({q["epcClass"] for q in side}) < len(side) for side in lots):
             return "a lot is named twice"
@@ -46,10 +54,19 @@ class Genealogy:
         return next((f"{m} is already recorded" for m in [*_items(event, "output"), *_lots(event, "output")] if m in self._known), None)
 
     def apply(self, event: dict) -> None:
-        self.events.append(event)
-        if event["type"] == "ObjectEvent":
-            self._known |= dict.fromkeys(event["epcList"], event["eventTime"])
+        if "errorDeclaration" not in event:
+            self.events.append(event)
+        if event["type"] == "AggregationEvent" or event["type"] == "ObjectEvent" and event.get("bizStep") != "receiving":
+            self.carriers.apply(event)
+            self._paint = None
             return
+        if event["type"] == "ObjectEvent":
+            for q in event.get("quantityList", []):
+                self.colours[q["epcClass"]] = event["sindri:colour"]
+            self._known |= dict.fromkeys(event.get("epcList") or [q["epcClass"] for q in event["quantityList"]], event["eventTime"])
+            return
+        if "ilmd" in event:
+            self.models |= dict.fromkeys(event["outputEPCList"], event["ilmd"]["sindri:model"])
         inputs, outputs = ([*_items(event, side), *_lots(event, side)] for side in ("input", "output"))
         self._known |= dict.fromkeys(outputs, event["eventTime"])
         self._left |= _lots(event, "output")
@@ -62,13 +79,18 @@ class Genealogy:
             for o in outputs:
                 self._links.setdefault(i, {})[o] = no_choice and i in items and o in items
 
+    def _painted(self) -> dict[str, dict[str, bool]]:
+        if self._paint is None:
+            self._paint = self.carriers.links()
+        return self._paint
+
     def made_from(self, material: str) -> dict[str, bool]:
         """Everything the material went into -> True if confirmed."""
         found: dict[str, bool] = {}
         todo = [(material, True)]
         while todo:
             at, sure = todo.pop()
-            for output, confirmed in self._links.get(at, {}).items():
+            for output, confirmed in (self._links.get(at) or self._painted().get(at, {})).items():
                 if found.get(output, None) is None or (sure and confirmed and not found[output]):
                     found[output] = sure and confirmed
                     todo.append((output, sure and confirmed))
@@ -76,7 +98,10 @@ class Genealogy:
 
     def made_of(self, material: str) -> dict[str, bool]:
         """Everything that went into the material -> True if confirmed."""
-        return {m: found[material] for m in self._links if material in (found := self.made_from(m))}
+        return {m: found[material] for m in [*self._links, *self._painted()] if material in (found := self.made_from(m))}
 
     def knows(self, material: str) -> bool:
         return material in self._known
+
+    def existed(self, material: str, at: str) -> bool:
+        return material in self._known and self._known[material] <= at
