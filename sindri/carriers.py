@@ -84,9 +84,13 @@ class Carriers:
         at = coat["eventTime"]
         load = self.load_at(at, carrier=coat[PAINT]["carrier"])
         checks = self._checks(load)
-        near = {max((t for t, _ in checks if t <= at), default=""), min((t for t, _ in checks if t >= at), default="")}
-        others = [other for t, other in checks if t in near and other is not None]
-        return {load.unit: not others} | {other: False for other in others if other}
+        sure, others = True, set()
+        for side, nearest in (([c for c in checks if c[0] <= at], max), ([c for c in checks if c[0] >= at], min)):
+            if side and any(other is not None for t, other in side if t == nearest(side, key=lambda c: c[0])[0]):
+                sure = False
+                own = [c for c in side if c[1] != ""]  # a sighting elsewhere may come first; what this skid carried is in its own readings
+                others |= {other for t, other in own if t == nearest(own, key=lambda c: c[0])[0] and other}
+        return {load.unit: sure} | dict.fromkeys(others, False)
 
     def links(self) -> dict[str, dict[str, bool]]:
         """Batch -> bodies -> True if confirmed."""

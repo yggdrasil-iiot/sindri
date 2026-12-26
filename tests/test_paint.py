@@ -74,6 +74,21 @@ def test_without_the_readings_the_swap_is_not_noticed():
     assert answers(plant) == {1: ({"C1", "R1", "R2"}, set()), 2: ({"C2", "B1"}, set()), 3: BEFORE[3]}
 
 
+@pytest.mark.parametrize("first", [1, 2])
+def test_both_bodies_may_have_the_coat_whichever_skid_was_read_first(first):
+    """Bodies 1 and 2 are on each other's skid when both skids are painted. The reading of one skid also tells that its
+    body is not on the other; that must not hide what the other skid's own reading saw."""
+    plant = Line().plant
+    for command in read(PAINT)[:21]:
+        give(plant, command)
+    give(plant, {"commandId": "paint-b", "receivedAt": at(61), "op": "paint", "happenedAt": at(61), "carrier": skid(2), "batches": [paint("B1")],
+                 "repaintReason": "runs"})
+    for seconds, n in ((71, first), (72, 3 - first)):
+        give(plant, {"commandId": f"read-{n}", "receivedAt": at(seconds), "op": "read-identity", "happenedAt": at(seconds), "carrier": skid(n),
+                     "unit": unit(3 - n), "readingRef": f"reader-2:{n}"})
+    assert answers(plant) == {1: ({"C1", "R1"}, {"R2", "B1"}), 2: ({"C2", "B1"}, {"R2"}), 3: BEFORE[3]}
+
+
 def test_the_correction_moves_the_coat_and_keeps_the_wrong_events(shop):
     records = [r["data"] for r in give(shop.plant, read(CORRECTION)[0])]
     assert answers(shop.plant) == AFTER
