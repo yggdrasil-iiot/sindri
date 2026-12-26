@@ -7,6 +7,7 @@ a later change of the rules does not rewrite what was recorded.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -16,6 +17,7 @@ from importlib.resources import files
 from jsonschema import Draft202012Validator
 
 from sindri.approved import Approved, ApprovalError
+from sindri.carriers import IDENTITY, PAINT, Carriers
 from sindri.genealogy import Genealogy
 from sindri.journal import encode
 
@@ -24,6 +26,9 @@ DEPARTING = "urn:epcglobal:cbv:bizstep:departing"
 INCORRECT_DATA = "urn:epcglobal:cbv:er:incorrect_data"
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 _COMMON = {"commandId", "receivedAt", "op"}
+_OPTIONAL = {"create-order": {"operations", "model"}, "transform": {"model"}, "paint": {"repaintReason"}}
+_NAME = re.compile(r"[A-Za-z0-9.-]+")
+UNIT = "urn:sindri:unit:"
 
 
 class Refused(Exception):
@@ -68,13 +73,14 @@ class Plant:
         self._schemas = {
             "occupancy": _schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
             "incident": _schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
-            "genealogy": _schema("genealogy-1.0.0.schema.json")}
+            "genealogy": _schema("genealogy-1.1.0.schema.json")}
         self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
         self._source, = approved.occupancy["sources"]
         self.commands: dict[str, bytes] = {}
         self.clock = 0
         self.orders: dict[str, dict] = {}       # order id -> latest order record
         self.order_of: dict[str, str] = {}      # unit id -> order id
+        self.products: dict[str, dict] = {}     # car model -> latest revision of its joining processes
         self.visits: list[dict] = []            # arrival and, once it is known, the valid departure
         self._visit_of: dict[str, dict] = {}    # event id -> its visit
         self._events = 0
@@ -96,6 +102,7 @@ class Plant:
 
     def decide(self, command: dict) -> list[dict]:
         handler, fields = {
+            "define-product": (self._define_product, {"model", "operations"}),
             "create-order": (self._create_order, {"orderId", "unitId"}),
             "release-order": (self._release_order, {"orderId"}),
             "end-order": (self._end_order, {"orderId"}),
@@ -111,12 +118,22 @@ class Plant:
             "receive-coils": (self._receive_coils, {"happenedAt", "epcList"}),
             "transform": (self._transform, {"happenedAt", "inputEPCList", "inputQuantityList", "outputEPCList",
                                             "outputQuantityList"}),
+            "receive-paint": (self._receive_paint, {"happenedAt", "batch", "colour"}),
+            "load-carrier": (self._load_carrier, {"happenedAt", "carrier", "unit"}),
+            "unload-carrier": (self._unload_carrier, {"happenedAt", "carrier"}),
+            "paint": (self._coat, {"happenedAt", "carrier", "batches"}),
+            "read-identity": (self._read_identity, {"happenedAt", "carrier", "unit", "readingRef"}),
+            "withdraw-reading": (self._withdraw_reading, {"eventId"}),
+            "correct-carriers": (self._correct_carriers, {"happenedAt", "carried"}),
         }.get(command["op"], (None, None))
         need(handler, f"unknown op {command['op']!r}")
-        optional = {"operations"} & command.keys() if command["op"] == "create-order" else set()
+        optional = _OPTIONAL.get(command["op"], set()) & command.keys()
         need(command.keys() == _COMMON | fields | optional, f"{command['op']} takes exactly {sorted(_COMMON | fields)}")
         for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment", "arrivalEventId", "payloadSha256"):
             need(isinstance(command.get(name, ""), str), f"{name} is a text")
+        for name in ("model", "colour", "repaintReason"):
+            need(name not in command or isinstance(command[name], str) and _NAME.fullmatch(command[name]),
+                 f"{name} is letters, digits, dots and hyphens")
         now = millis(command["receivedAt"])
         need(now >= self.clock, "receivedAt is earlier than the command before it")
         records = handler(command, now)
@@ -132,6 +149,8 @@ class Plant:
         for record in records:
             data = record["data"]
             match record["type"]:
+                case "product":
+                    self.products[data["model"]] = data
                 case "order":
                     self.orders[data["orderId"]] = data
                     self.order_of[data["unitId"]] = data["orderId"]
@@ -167,6 +186,17 @@ class Plant:
         need(len(set(tools)) == len(tools), "one tool has two operations")
         return given
 
+    def _define_product(self, c: dict, now: int) -> list[dict]:
+        """Which joining process each tool runs for a car model. Orders keep the revision they were checked against."""
+        known, operations = self.products.get(c["model"]), self._operations(c["operations"])
+        need(known is None or self._by_tool(known["operations"]) != self._by_tool(operations), "the definition changes nothing")
+        return [{"type": "product", "data": {"model": c["model"], "revision": known["revision"] + 1 if known else 1,
+                                             "operations": operations, "at": now}}]
+
+    @staticmethod
+    def _by_tool(operations: list[dict]) -> dict[str, str]:
+        return {o["equipment"]: o["joiningProcessId"] for o in operations}
+
     def _create_order(self, c: dict, now: int) -> list[dict]:
         need(c["orderId"] and c["orderId"] not in self.orders, f"order {c['orderId']} exists")
         need(self._unit_id.fullmatch(c["unitId"]), f"{c['unitId']} is not a unit id of this line")
@@ -174,6 +204,16 @@ class Plant:
         order = {"orderId": c["orderId"], "unitId": c["unitId"]}
         if "operations" in c:
             order["operations"] = self._operations(c["operations"])
+        built = self.genealogy.models.get(UNIT + c["unitId"])
+        if "model" in c:
+            product = self.products.get(c["model"])
+            need(product, f"no product {c['model']}")
+            need(built == c["model"], f"unit {c['unitId']} is {built or 'not recorded as a body with a model'}, not {c['model']}")
+            need(self._by_tool(order.get("operations", [])) == self._by_tool(product["operations"]),
+                 f"the operations are not those of {c['model']} revision {product['revision']}")
+            order |= {"model": c["model"], "productRevision": product["revision"]}
+        else:
+            need(built is None, f"unit {c['unitId']} is a {built}: its order names the model")
         return [self._order(order, "NotAllowedToStart", now)]
 
     def _known_order(self, order_id: str, *states: str) -> dict:
@@ -345,15 +385,156 @@ class Plant:
 
     def _transform(self, c: dict, now: int) -> list[dict]:
         lists = {k: c[k] for k in ("inputEPCList", "inputQuantityList", "outputEPCList", "outputQuantityList") if c[k]}
+        if "model" in c:
+            need("outputQuantityList" not in lists and isinstance(c["outputEPCList"], list)
+                 and all(isinstance(m, str) and m.startswith(UNIT) for m in c["outputEPCList"]), "only bodies have a model")
+            need(not any(m.removeprefix(UNIT) in self.order_of for m in c["outputEPCList"]), "the unit already has an order without a model")
+            lists["ilmd"] = {"sindri:model": c["model"]}
         return self._checked_material(self._material(c, now, "TransformationEvent", **lists))
+
+    def _well_formed(self, event: dict) -> None:
+        error = next(iter(self._schemas["genealogy"].iter_errors(event)), None)
+        need(error is None, f"genealogy {error and error.json_path}: {error and error.message}")
 
     def _checked_material(self, records: list[dict]) -> list[dict]:
         event = records[0]["data"]
-        error = next(iter(self._schemas["genealogy"].iter_errors(event)), None)
-        need(error is None, f"genealogy {error and error.json_path}: {error and error.message}")
+        self._well_formed(event)
         why = self.genealogy.problem(event)
         need(why is None, why)
         for unit in event.get("outputEPCList", []):
-            if unit.startswith("urn:sindri:unit:"):
+            if unit.startswith(UNIT):
                 need(self._unit_id.fullmatch(unit.rsplit(":", 1)[1]), f"{unit} is not a unit id of this line")
         return records
+
+    # -- skids and paint -----------------------------------------------------------------------------
+    # EPCIS: loading and unloading are aggregations, a coat and a reading are observations of a body that
+    # already exists. CBV has no business step for painting, so a coat is "other" with our own extension.
+
+    def _receive_paint(self, c: dict, now: int) -> list[dict]:
+        records = self._material(c, now, "ObjectEvent", action="OBSERVE", bizStep="receiving", quantityList=[{"epcClass": c["batch"]}],
+                                 **{"sindri:colour": c["colour"]})
+        return self._checked_material(records)
+
+    def _aggregation(self, c: dict, now: int, action: str, carrier: str, unit: str) -> list[dict]:
+        records = self._material(c, now, "AggregationEvent", action=action, bizStep="loading" if action == "ADD" else "unloading",
+                                 parentID=carrier, childEPCs=[unit])
+        self._well_formed(records[0]["data"])
+        return records
+
+    def _load_carrier(self, c: dict, now: int) -> list[dict]:
+        records = self._aggregation(c, now, "ADD", c["carrier"], c["unit"])
+        at, carriers = records[0]["data"]["eventTime"], self.genealogy.carriers
+        need(self.genealogy.existed(c["unit"], at), f"{c['unit']} did not exist yet")
+        for name in (c["carrier"], c["unit"]):
+            need(at > carriers.last_seen(name), f"something later is recorded for {name}")
+        need(not carriers.load_at(at, carrier=c["carrier"]), f"{c['carrier']} carries another body")
+        need(not carriers.load_at(at, unit=c["unit"]), f"{c['unit']} is on another skid")
+        return records
+
+    def _unload_carrier(self, c: dict, now: int) -> list[dict]:
+        load = self._carried(c)
+        need(load.off is None and stamp(millis(c["happenedAt"])) > max(map(self.genealogy.carriers.last_seen, (load.carrier, load.unit))),
+             f"something later is recorded for {load.carrier}")
+        return self._aggregation(c, now, "DELETE", load.carrier, load.unit)
+
+    def _carried(self, c: dict):
+        load = self.genealogy.carriers.load_at(stamp(millis(c["happenedAt"])), carrier=c["carrier"])
+        need(load, f"{c['carrier']} carried nothing at that time")
+        return load
+
+    def _coat(self, c: dict, now: int) -> list[dict]:
+        """A coat is reported for a skid, never for a body: the record says which body that was."""
+        batches, at = c["batches"], stamp(millis(c["happenedAt"]))
+        need(isinstance(batches, list) and batches and all(isinstance(b, str) for b in batches), "batches is a list of texts")
+        for batch in batches:
+            need(batch in self.genealogy.colours and self.genealogy.existed(batch, at), f"paint {batch} was not received yet")
+        colours = {self.genealogy.colours[b] for b in batches}
+        need(len(colours) == 1, "the batches differ in colour")
+        load = self._carried(c)
+        earlier = self.genealogy.carriers.coats_of(load.unit)
+        need(not earlier or earlier[-1]["eventTime"] < at, f"a later coat is recorded for {load.unit}")
+        need(bool(earlier) == ("repaintReason" in c), "a repaint has a reason, a first coat has none")
+        reason = {k: c[k] for k in ("repaintReason",) if k in c}
+        records = self._material(c, now, "ObjectEvent", action="OBSERVE", bizStep="other", epcList=[load.unit], **{
+            PAINT: {"carrier": load.carrier, "batches": batches, "colour": colours.pop(), "coat": len(earlier) + 1, **reason}})
+        self._well_formed(records[0]["data"])
+        return records
+
+    def _read_identity(self, c: dict, now: int) -> list[dict]:
+        """Somebody else's reading of a skid and the body on it. It never changes what we recorded, only how sure we are of it."""
+        at = stamp(millis(c["happenedAt"]))
+        load = self.genealogy.carriers.load_at(at, carrier=c["carrier"])
+        recorded = {"recordedUnit": load.unit} if load else {}
+        differs = {} if load and load.unit == c["unit"] else {"disposition": "mismatch_instance"}
+        records = self._material(c, now, "ObjectEvent", action="OBSERVE", epcList=[c["carrier"], c["unit"]], **differs, **{
+            IDENTITY: {"carrier": c["carrier"], "unit": c["unit"], "readingRef": c["readingRef"], **recorded}})
+        self._well_formed(records[0]["data"])
+        need(self.genealogy.existed(c["unit"], at), f"{c['unit']} did not exist yet")
+        return records
+
+    @staticmethod
+    def _wrong(event: dict, now: int, *right: dict) -> dict:
+        ids = {"correctiveEventIDs": [e["eventID"] for e in right]} if right else {}
+        return {**event, "recordTime": stamp(now), "errorDeclaration": {"declarationTime": stamp(now), "reason": "incorrect_data", **ids}}
+
+    def _withdraw_reading(self, c: dict, now: int) -> list[dict]:
+        event = self.genealogy.carriers.readings.get(c["eventId"])
+        need(event, f"{c['eventId']} is not a valid reading")
+        return [{"type": "genealogy", "data": self._wrong(event, now)}]
+
+    def _correct_carriers(self, c: dict, now: int) -> list[dict]:
+        """From the given time these skids carried these bodies. Wrong events are declared errors, and the coats follow the bodies."""
+        carried, at = c["carried"], stamp(millis(c["happenedAt"]))
+        need(isinstance(carried, list) and carried and all(isinstance(e, dict) and e.keys() == {"carrier", "unit"} for e in carried),
+             "carried is a list of carrier and unit")
+        need(all(isinstance(v, str) for e in carried for v in e.values()), "carrier and unit are texts")
+        need(len({e["carrier"] for e in carried}) == len(carried), "a skid is named twice")
+        trial: Carriers = copy.deepcopy(self.genealogy.carriers)
+        new: list[dict] = []
+        wrong: list[tuple[dict, dict]] = []
+
+        def add(when: str, **fields: object) -> dict:
+            event = self._material({"happenedAt": when}, now, **fields)[0]["data"]
+            event["eventID"] = event["eventID"].rpartition(":")[0] + f":{len(self.genealogy.events) + len(new) + 1:08d}"
+            self._well_formed(event)
+            new.append(event)
+            return event
+
+        def move(when: str, action: str, carrier: str, unit: str) -> dict:
+            return add(when, kind="AggregationEvent", action=action, bizStep="loading" if action == "ADD" else "unloading",
+                       parentID=carrier, childEPCs=[unit])
+
+        moved: set[str] = set()
+        for carrier, unit in ((e["carrier"], e["unit"]) for e in carried):
+            load = trial.load_at(at, carrier=carrier)
+            need(load, f"{carrier} carried nothing at that time")
+            need(load.unit != unit, f"{carrier} is already recorded with {unit}")
+            need(self.genealogy.existed(unit, at), f"{unit} did not exist yet")
+            if load.start == at:
+                wrong.append((load.event, move(at, "ADD", carrier, unit)))
+            else:
+                move(at, "DELETE", carrier, load.unit)
+                move(at, "ADD", carrier, unit)
+            if load.off:
+                wrong.append((load.off, move(load.off["eventTime"], "DELETE", carrier, unit)))
+            moved |= {load.unit, unit}
+        for event, right in sorted(wrong, key=lambda w: w[0]["action"], reverse=True):  # an unload before its load
+            trial.apply(self._wrong(event, now, right))
+        for event in new:
+            trial.apply(event)
+        for unit in moved:
+            stays = sorted((x for x in trial.loads if x.unit == unit), key=lambda x: x.start)
+            need(all(a.off and a.off["eventTime"] <= b.start for a, b in zip(stays, stays[1:], strict=False)), f"{unit} would be on two skids")
+        for e in carried:
+            need(not trial.contradicted(trial.load_at(at, carrier=e["carrier"])), f"a reading contradicts {e['unit']} on {e['carrier']}")
+        count = dict.fromkeys(moved, 0)
+        for coat in sorted(trial.coats.values(), key=lambda e: e["eventTime"]):
+            unit = trial.load_at(coat["eventTime"], carrier=coat[PAINT]["carrier"]).unit
+            if unit not in moved:
+                continue
+            count[unit] += 1
+            if coat["epcList"] != [unit] or coat[PAINT]["coat"] != count[unit]:
+                wrong.append((coat, add(coat["eventTime"], kind="ObjectEvent", action="OBSERVE", bizStep="other", epcList=[unit],
+                                        **{PAINT: {**coat[PAINT], "coat": count[unit]}})))
+        declared = [self._wrong(event, now, right) for event, right in sorted(wrong, key=lambda w: w[0]["action"], reverse=True)]
+        return [{"type": "genealogy", "data": event} for event in [*declared, *new]]

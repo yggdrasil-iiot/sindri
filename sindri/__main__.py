@@ -59,6 +59,10 @@ def _trace(plant: Plant, material: str) -> dict:
     answer = {"material": material}
     for name, found in (("madeOf", plant.genealogy.made_of(material)), ("madeInto", plant.genealogy.made_from(material))):
         answer[name] = {"confirmed": sorted(m for m, sure in found.items() if sure), "candidate": sorted(m for m, sure in found.items() if not sure)}
+    carriers = plant.genealogy.carriers
+    if coats := carriers.coats_of(material):  # only those recorded for this body; madeOf also has what it may have got instead of another
+        answer["coats"] = [{"time": e["eventTime"], **e["sindri:paint"], "confirmed": len(e["sindri:paint"]["batches"]) == 1 and carriers.units(e)[material]}
+                           for e in coats]
     return answer
 
 

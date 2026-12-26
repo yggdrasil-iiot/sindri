@@ -18,6 +18,8 @@ Sindri는 작은 MES(제조 실행 시스템)입니다. 작업지시, 스테이�
 
 작업지시는 `operations` 필드에 `equipment`와 `joiningProcessId` 항목을 넣어, 해당 차량에 대해 스테이션의 각 공구가 실행할 체결 프로세스(OPC 40450-1)를 지정할 수 있습니다. 지정하는 공구는 Bifrost가 승인한 계층에서 스테이션 바로 아래에 있는 설비여야 하며, Sindri는 설비 ID를 임의로 만들지 않습니다. 실제 명령이 설비에 전달될 수 있는지는 Sindri가 아니라 Bifrost가 결정합니다.
 
+`define-product` 명령은 차종마다 어떤 공구가 어떤 체결 프로세스를 맡는지 기록합니다. 다시 정의할 때마다 새 개정 번호가 붙습니다. `create-order`에 `model`을 넣으면 세 가지가 맞아야 하며, 하나라도 어긋나면 거부합니다. 차체가 계보에 기록되어 있어야 하고, 거기 적힌 차종이 같아야 하며, `operations`가 제품 정의와 일치해야 합니다. 작업지시는 검증에 쓴 개정 번호를 함께 보관합니다. 차체의 차종은 차체를 만드는 `transform` 명령의 `model` 필드로 넣습니다. 차종이 정해진 차체에는 `model`이 없는 작업지시를 내릴 수 없습니다.
+
 다른 저장소와 코드를 공유하지 않습니다. 발행된 파일만 읽고 씁니다.
 
 ## 기록 방식
@@ -45,9 +47,28 @@ python -m sindri --data data $RELEASE attest proposal.json --as sindri --key sin
 
 ## 계보
 
-코일 → 패널 → 차체를 EPCIS 2.0의 `ObjectEvent`와 `TransformationEvent` 필드 이름으로 기록합니다. 형식은 `sindri/schemas/genealogy-1.0.0.schema.json`입니다.
+코일 → 패널 → 차체를 EPCIS 2.0의 `ObjectEvent`와 `TransformationEvent` 필드 이름으로 기록합니다. 형식은 `sindri/schemas/genealogy-1.1.0.schema.json`이며, 1.0.0의 모든 사건은 1.1.0에서도 유효합니다.
 
 조회 결과는 확정(confirmed)과 후보(candidate)로 나뉩니다. 모든 구간에서 자재를 낱개로 식별했고 각 구간의 투입이나 산출이 하나뿐이면 확정입니다. 로트로만 아는 구간을 지나면 후보입니다.
+
+## 운반구와 도장
+
+`load-carrier`와 `unload-carrier`는 차체가 스키드에 언제 올라가고 언제 내려왔는지 기록합니다. EPCIS `AggregationEvent`의 ADD와 DELETE로 남습니다.
+
+`paint`에는 차체가 아니라 스키드를 넣습니다. Sindri는 그 시각에 해당 스키드에 실려 있던 차체를 찾아 도막을 기록합니다(EPCIS `ObjectEvent`). `sindri:paint` 확장 필드에 스키드, 배치, 색상, 도막 번호, 재도장 사유가 들어갑니다. 재도장해도 차체 ID는 바뀌지 않습니다. 도료 배치는 먼저 `receive-paint`로 입고되어 있어야 합니다.
+
+`read-identity`는 Sindri 밖의 판독기가 읽은 스키드와 차체 정보를 받습니다. 기록과 다르면 사건에 `disposition` `mismatch_instance`가 붙습니다. 판독은 기록을 바꾸지 않고 조회 결과만 바꿉니다.
+
+`correct-carriers`는 사람이 특정 시각부터 각 스키드가 어느 차체를 실었는지 바로잡는 명령입니다. 잘못된 사건은 오류로 선언하고 새 사건을 추가해 도막을 맞는 차체로 옮깁니다. 판독 결과와 어긋나는 정정은 거부합니다. 판독 자체가 잘못되었다면 `withdraw-reading`으로 철회합니다. 지금은 프레스·차체·도장 공정에 승인된 설비가 없으므로 사건에 위치를 기록하지 않습니다.
+
+| 상황 | 도료 배치의 답 |
+| --- | --- |
+| 배치가 하나이고 앞뒤 판독이 기록과 일치하거나 판독이 없음 | 확정 |
+| 한 도막에 두 배치를 사용 | 두 배치 모두 후보 |
+| 도막 앞뒤의 판독이 기록과 불일치 | 후보. 판독된 다른 차체에도 후보로 답합니다 |
+| 정정 이후 | 옮겨진 차체에 확정 |
+
+코일에서 차체로 이어지는 연결은 스키드를 거치지 않으므로, 스키드가 뒤바뀌어도 확정 상태로 남습니다.
 
 ## 사용법
 
@@ -62,6 +83,15 @@ python -m pytest
 ```
 
 `apply`는 여러 파일의 명령을 접수 시각 순서로 합쳐 기록합니다. 거부한 명령이 나오면 파일과 줄 번호를 알리고 멈춥니다. 그 앞의 명령은 기록된 채로 남습니다.
+
+`examples/paint.jsonl`은 첫 도막 이후 두 차체의 스키드가 뒤바뀐 예제이며, `examples/paint-correction.jsonl`이 이를 바로잡습니다.
+
+```bash
+python -m sindri --data paint $RELEASE apply examples/paint.jsonl
+python -m sindri --data paint $RELEASE trace urn:sindri:paint:R2
+python -m sindri --data paint $RELEASE apply examples/paint-correction.jsonl
+python -m sindri --data paint $RELEASE trace urn:sindri:paint:R2
+```
 
 종료 코드는 다음과 같습니다.
 
