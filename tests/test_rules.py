@@ -125,6 +125,43 @@ def test_incident_revisions_follow_each_other(line):
     refused(line, line.command("revise-incident", incidentId="inc", suspectFrom=at(1), suspectTo=None), "is withdrawn")
 
 
+def operation(tool, process="TP-10"):
+    return {"equipment": STATION + tool, "joiningProcessId": process}
+
+
+def test_an_order_keeps_its_operations_through_every_state(line):
+    wanted = [operation("1:nutrunner1"), operation("1:nutrunner2", "TP-20")]
+    unit = "UNIT0000000000009"
+    created, = line.do("create-order", orderId="WO-9", unitId=unit, operations=wanted)
+    released, = line.do("release-order", orderId="WO-9")
+    running, _ = line.do("arrive", unitId=unit, station=STATION + "1", scannedAt=at(500))
+    line.do("depart", unitId=unit, station=STATION + "1", scannedAt=at(550))
+    ended, = line.do("end-order", orderId="WO-9")
+    assert [o["state"] for o in (created, released, running, ended)] == ["NotAllowedToStart", "AllowedToStart", "Running", "Ended"]
+    assert all(o["operations"] == wanted for o in (created, released, running, ended))
+    assert "operations" not in line.plant.orders["WO-1"], "an order may ask for no joining process"
+
+
+@pytest.mark.parametrize("operations, why", [
+    ([], "at least one entry"),
+    ({}, "at least one entry"),
+    (["TP-10"], "exactly equipment and joiningProcessId"),
+    ([{"equipment": STATION + "1:nutrunner1"}], "exactly equipment and joiningProcessId"),
+    ([operation("1:nutrunner1") | {"nodeId": "ns=2;s=x"}], "exactly equipment and joiningProcessId"),
+    ([operation("1:nutrunner1", "")], "exactly equipment and joiningProcessId"),
+    ([operation("1:nutrunner1", 10)], "exactly equipment and joiningProcessId"),
+    ([operation("1:nutrunner9")], "not an approved tool"),
+    ([operation("1")], "not an approved tool"),
+    ([operation("1:nutrunner1"), operation("1:nutrunner1", "TP-17")], "two operations"),
+])
+def test_operations_an_order_must_not_have(line, operations, why):
+    refused(line, line.command("create-order", orderId="WO-9", unitId="UNIT0000000000009", operations=operations), why)
+
+
+def test_only_an_order_takes_operations(line):
+    refused(line, line.command("release-order", orderId="WO-3", operations=[operation("1:nutrunner1")]), "takes exactly")
+
+
 def test_a_command_id_belongs_to_one_command(line):
     command = line.command("create-order", orderId="WO-9", unitId="UNIT0000000000009")
     line.plant.apply(command, line.plant.decide(command))
