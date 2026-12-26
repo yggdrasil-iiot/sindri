@@ -1,0 +1,37 @@
+"""The files other systems read: CloudEvents 1.0, one event per line, in the order of recording.
+
+``time`` is when it happened. The extension ``knownat`` is when this system recorded it, which is the
+earliest moment a reader could have had it.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from sindri.journal import encode, replace_file
+from sindri.plant import millis, stamp
+
+FILES = {"occupancy": "occupancy.jsonl", "incident": "incidents.jsonl", "genealogy": "genealogy.jsonl"}
+_SCHEMA = {"occupancy": "urn:forseti:schema:occupancy:1.0.0", "incident": "urn:forseti:schema:incident:1.0.0",
+           "genealogy": "urn:sindri:schema:genealogy:1.0.0"}
+
+
+def _time(kind: str, data: dict) -> str:
+    return data["eventTime"] if kind == "genealogy" else stamp(data["revisionEventTime" if kind == "incident" else "eventTime"])
+
+
+def export(entries: list[dict], stream: str, folder: Path) -> dict[str, int]:
+    lines: dict[str, list[bytes]] = {kind: [] for kind in FILES}
+    for number, entry in enumerate(entries, 1):
+        for part, record in enumerate(entry["records"], 1):
+            kind, data = record["type"], record["data"]
+            if kind not in FILES:
+                continue
+            lines[kind].append(encode({
+                "specversion": "1.0", "id": f"{number:08d}-{part}", "source": f"urn:sindri:{stream}", "type": f"sindri.{kind}.recorded",
+                "time": _time(kind, data), "knownat": stamp(millis(entry["command"]["receivedAt"])), "dataschema": _SCHEMA[kind],
+                "datacontenttype": "application/json", "data": data}) + b"\n")
+    folder.mkdir(parents=True, exist_ok=True)
+    for kind, name in FILES.items():
+        replace_file(folder / name, b"".join(lines[kind]))
+    return {FILES[kind]: len(v) for kind, v in lines.items()}

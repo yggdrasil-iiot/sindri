@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sindri:schema:genealogy:1.0.0",
+  "title": "sindri material event 1.0.0 (EPCIS 2.0 ObjectEvent and TransformationEvent field names)",
+  "type": "object",
+  "required": ["type", "eventID", "eventTime", "recordTime", "eventTimeZoneOffset"],
+  "properties": {
+    "type": {"enum": ["ObjectEvent", "TransformationEvent"]},
+    "eventID": {"type": "string", "pattern": "^urn:sindri:event:[a-z0-9-]+:[0-9]{8,}$"},
+    "eventTime": {"$ref": "#/$defs/time"},
+    "recordTime": {"$ref": "#/$defs/time"},
+    "eventTimeZoneOffset": {"type": "string", "pattern": "^[+-][0-9]{2}:[0-9]{2}$"}
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "type": {"const": "ObjectEvent"},
+        "action": {"const": "OBSERVE"},
+        "bizStep": {"const": "receiving"},
+        "epcList": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^urn:sindri:coil:[A-Za-z0-9.-]+$"}}
+      },
+      "required": ["action", "bizStep", "epcList"]
+    },
+    {
+      "properties": {
+        "type": {"const": "TransformationEvent"},
+        "inputEPCList": {"$ref": "#/$defs/items"},
+        "inputQuantityList": {"$ref": "#/$defs/lots"},
+        "outputEPCList": {"$ref": "#/$defs/items"},
+        "outputQuantityList": {"$ref": "#/$defs/lots"}
+      },
+      "allOf": [
+        {"anyOf": [{"required": ["inputEPCList"]}, {"required": ["inputQuantityList"]}]},
+        {"anyOf": [{"required": ["outputEPCList"]}, {"required": ["outputQuantityList"]}]}
+      ]
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"},
+    "items": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^urn:sindri:(coil|panel|unit):[A-Za-z0-9.-]+$"}},
+    "lots": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "epcClass": {"type": "string", "pattern": "^urn:sindri:lot:[A-Za-z0-9.-]+$"},
+          "quantity": {"type": "integer", "minimum": 1}
+        },
+        "required": ["epcClass", "quantity"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

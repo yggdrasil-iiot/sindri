@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sindri"
+version = "0.1.0"
+description = "A small manufacturing execution system: work orders, station visits, quality incidents and material genealogy"
+requires-python = ">=3.11"
+dependencies = ["cryptography>=42", "jsonschema>=4.21"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.2"]
+
+[tool.setuptools]
+packages = ["sindri"]
+
+[tool.setuptools.package-data]
+sindri = ["schemas/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
