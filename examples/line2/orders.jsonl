@@ -1,0 +1,24 @@
+{"commandId": "order-1-create", "receivedAt": "2026-11-09T00:00:00.000Z", "op": "create-order", "orderId": "WO-001", "unitId": "UNIT0000000000001"}
+{"commandId": "order-2-create", "receivedAt": "2026-11-09T00:00:00.000Z", "op": "create-order", "orderId": "WO-002", "unitId": "UNIT0000000000002"}
+{"commandId": "order-3-create", "receivedAt": "2026-11-09T00:00:00.000Z", "op": "create-order", "orderId": "WO-003", "unitId": "UNIT0000000000003"}
+{"commandId": "order-4-create", "receivedAt": "2026-11-09T00:00:00.000Z", "op": "create-order", "orderId": "WO-004", "unitId": "UNIT0000000000004"}
+{"commandId": "order-5-create", "receivedAt": "2026-11-09T00:00:00.000Z", "op": "create-order", "orderId": "WO-005", "unitId": "UNIT0000000000005"}
+{"commandId": "order-6-create", "receivedAt": "2026-11-09T00:00:00.000Z", "op": "create-order", "orderId": "WO-006", "unitId": "UNIT0000000000006"}
+{"commandId": "order-7-create", "receivedAt": "2026-11-09T00:00:00.000Z", "op": "create-order", "orderId": "WO-007", "unitId": "UNIT0000000000007"}
+{"commandId": "order-8-create", "receivedAt": "2026-11-09T00:00:00.000Z", "op": "create-order", "orderId": "WO-008", "unitId": "UNIT0000000000008"}
+{"commandId": "order-1-release", "receivedAt": "2026-11-09T00:01:00.000Z", "op": "release-order", "orderId": "WO-001"}
+{"commandId": "order-2-release", "receivedAt": "2026-11-09T00:01:00.000Z", "op": "release-order", "orderId": "WO-002"}
+{"commandId": "order-3-release", "receivedAt": "2026-11-09T00:01:00.000Z", "op": "release-order", "orderId": "WO-003"}
+{"commandId": "order-4-release", "receivedAt": "2026-11-09T00:01:00.000Z", "op": "release-order", "orderId": "WO-004"}
+{"commandId": "order-5-release", "receivedAt": "2026-11-09T00:01:00.000Z", "op": "release-order", "orderId": "WO-005"}
+{"commandId": "order-6-release", "receivedAt": "2026-11-09T00:01:00.000Z", "op": "release-order", "orderId": "WO-006"}
+{"commandId": "order-7-release", "receivedAt": "2026-11-09T00:01:00.000Z", "op": "release-order", "orderId": "WO-007"}
+{"commandId": "order-8-release", "receivedAt": "2026-11-09T00:01:00.000Z", "op": "release-order", "orderId": "WO-008"}
+{"commandId": "order-1-end", "receivedAt": "2026-11-09T00:45:00.000Z", "op": "end-order", "orderId": "WO-001"}
+{"commandId": "order-2-end", "receivedAt": "2026-11-09T00:45:00.000Z", "op": "end-order", "orderId": "WO-002"}
+{"commandId": "order-3-end", "receivedAt": "2026-11-09T00:45:00.000Z", "op": "end-order", "orderId": "WO-003"}
+{"commandId": "order-4-end", "receivedAt": "2026-11-09T00:45:00.000Z", "op": "end-order", "orderId": "WO-004"}
+{"commandId": "order-5-end", "receivedAt": "2026-11-09T00:45:00.000Z", "op": "end-order", "orderId": "WO-005"}
+{"commandId": "order-6-end", "receivedAt": "2026-11-09T00:45:00.000Z", "op": "end-order", "orderId": "WO-006"}
+{"commandId": "order-7-end", "receivedAt": "2026-11-09T00:45:00.000Z", "op": "end-order", "orderId": "WO-007"}
+{"commandId": "order-8-end", "receivedAt": "2026-11-09T00:45:00.000Z", "op": "end-order", "orderId": "WO-008"}

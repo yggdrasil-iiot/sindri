@@ -1,0 +1,300 @@
+"""The rules of the system: which commands are accepted, and which records they produce.
+
+``decide`` checks a command against the present state and returns records without changing anything.
+``apply`` folds records into the state. After a restart the state comes from the recorded records, so
+a later change of the rules does not rewrite what was recorded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import UTC, datetime
+from importlib.resources import files
+
+from jsonschema import Draft202012Validator
+
+from sindri.approved import Approved, ApprovalError
+from sindri.genealogy import Genealogy
+from sindri.journal import encode
+
+ARRIVING = "urn:epcglobal:cbv:bizstep:arriving"
+DEPARTING = "urn:epcglobal:cbv:bizstep:departing"
+INCORRECT_DATA = "urn:epcglobal:cbv:er:incorrect_data"
+_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
+_COMMON = {"commandId", "receivedAt", "op"}
+
+
+class Refused(Exception):
+    """The command breaks a rule. Nothing was recorded."""
+
+
+def need(condition: object, why: str) -> None:
+    if not condition:
+        raise Refused(why)
+
+
+def millis(stamp: object) -> int:
+    need(isinstance(stamp, str) and _STAMP.fullmatch(stamp), f"not a UTC time with milliseconds: {stamp!r}")
+    try:
+        at = datetime.fromisoformat(stamp)
+    except ValueError as e:
+        raise Refused(f"no such time: {stamp}") from e
+    return (at - datetime(1970, 1, 1, tzinfo=UTC)) // (datetime.resolution * 1000)
+
+
+def stamp(ms: int) -> str:
+    return datetime.fromtimestamp(ms // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%S") + f".{ms % 1000:03d}Z"
+
+
+def _schema(name: str, sha256: str | None = None) -> Draft202012Validator:
+    raw = files("sindri").joinpath("schemas", name).read_bytes()
+    if sha256 is not None and hashlib.sha256(raw).hexdigest() != sha256:
+        raise ApprovalError(f"the approved binding names another version of {name}")
+    return Draft202012Validator(json.loads(raw))
+
+
+class Plant:
+    def __init__(self, approved: Approved):
+        self.approved = approved
+        self._schemas = {
+            "occupancy": _schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
+            "incident": _schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
+            "genealogy": _schema("genealogy-1.0.0.schema.json")}
+        self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
+        self._source, = approved.occupancy["sources"]
+        self.commands: dict[str, bytes] = {}
+        self.clock = 0
+        self.orders: dict[str, dict] = {}       # order id -> latest order record
+        self.order_of: dict[str, str] = {}      # unit id -> order id
+        self.visits: list[dict] = []            # arrival and, once it is known, the valid departure
+        self._visit_of: dict[str, dict] = {}    # event id -> its visit
+        self._events = 0
+        self.incidents: dict[str, list[dict]] = {}
+        self.genealogy = Genealogy()
+
+    # -- commands ------------------------------------------------------------------------------------
+
+    def seen(self, command: dict) -> bool:
+        """True if this very command is already recorded: a retry changes nothing."""
+        known = self.commands.get(command.get("commandId"))
+        need(known is None or known == encode(command), f"command id {command.get('commandId')} was used for another command")
+        return known is not None
+
+    def decide(self, command: dict) -> list[dict]:
+        handler, fields = {
+            "create-order": (self._create_order, {"orderId", "unitId"}),
+            "release-order": (self._release_order, {"orderId"}),
+            "end-order": (self._end_order, {"orderId"}),
+            "arrive": (self._arrive, {"unitId", "station", "scannedAt"}),
+            "depart": (self._depart, {"unitId", "station", "scannedAt"}),
+            "correct-departure": (self._correct_departure, {"eventId", "scannedAt"}),
+            "report-incident": (self._report, {"incidentId", "source", "equipment", "kind", "detectedAt", "suspectFrom",
+                                               "suspectTo", "evidenceRef"}),
+            "revise-incident": (self._revise, {"incidentId", "suspectFrom", "suspectTo"}),
+            "withdraw-incident": (self._withdraw, {"incidentId"}),
+            "receive-coils": (self._receive_coils, {"happenedAt", "epcList"}),
+            "transform": (self._transform, {"happenedAt", "inputEPCList", "inputQuantityList", "outputEPCList",
+                                            "outputQuantityList"}),
+        }.get(command.get("op"), (None, None))
+        need(handler, f"unknown op {command.get('op')!r}")
+        need(command.keys() == _COMMON | fields, f"{command['op']} takes exactly {sorted(_COMMON | fields)}")
+        need(isinstance(command["commandId"], str) and command["commandId"], "commandId is a text")
+        for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment"):
+            need(isinstance(command.get(name, ""), str), f"{name} is a text")
+        now = millis(command["receivedAt"])
+        need(now >= self.clock, "receivedAt is earlier than the command before it")
+        records = handler(command, now)
+        for record in records:
+            if record["type"] in self._schemas:
+                error = next(iter(self._schemas[record["type"]].iter_errors(record["data"])), None)
+                need(error is None, f"{record['type']} {error and error.json_path}: {error and error.message}")
+        return records
+
+    def apply(self, command: dict, records: list[dict]) -> None:
+        self.commands[command["commandId"]] = encode(command)
+        self.clock = millis(command["receivedAt"])
+        for record in records:
+            data = record["data"]
+            match record["type"]:
+                case "order":
+                    self.orders[data["orderId"]] = data
+                    self.order_of[data["unitId"]] = data["orderId"]
+                case "occupancy":
+                    self._apply_occupancy(data)
+                case "incident":
+                    self.incidents.setdefault(data["incidentId"], []).append(data)
+                case "genealogy":
+                    self.genealogy.apply(data)
+
+    # -- work orders ---------------------------------------------------------------------------------
+    # State names from OPC UA Job Control (OPC 10031-4).
+
+    @staticmethod
+    def _order(order_id: str, unit: str, state: str, now: int) -> dict:
+        return {"type": "order", "data": {"orderId": order_id, "unitId": unit, "state": state, "at": now}}
+
+    def _create_order(self, c: dict, now: int) -> list[dict]:
+        need(c["orderId"] and c["orderId"] not in self.orders, f"order {c['orderId']} exists")
+        need(self._unit_id.fullmatch(c["unitId"]), f"{c['unitId']} is not a unit id of this line")
+        need(c["unitId"] not in self.order_of, f"unit {c['unitId']} already has an order")
+        return [self._order(c["orderId"], c["unitId"], "NotAllowedToStart", now)]
+
+    def _known_order(self, order_id: str, *states: str) -> dict:
+        order = self.orders.get(order_id)
+        need(order, f"no order {order_id}")
+        need(order["state"] in states, f"order {order_id} is {order['state']}")
+        return order
+
+    def _release_order(self, c: dict, now: int) -> list[dict]:
+        order = self._known_order(c["orderId"], "NotAllowedToStart")
+        return [self._order(c["orderId"], order["unitId"], "AllowedToStart", now)]
+
+    def _end_order(self, c: dict, now: int) -> list[dict]:
+        order = self._known_order(c["orderId"], "Running")
+        need(not self._open(unitId=order["unitId"]), f"unit {order['unitId']} is still in a station")
+        return [self._order(c["orderId"], order["unitId"], "Ended", now)]
+
+    # -- station visits ------------------------------------------------------------------------------
+
+    def _open(self, **where: str) -> dict | None:
+        return next((v for v in self.visits if v["departure"] is None
+                     and all(v["arrival"][k] == x for k, x in where.items())), None)
+
+    def _event(self, number: int, **fields: object) -> dict:
+        return {"type": "occupancy", "data": {"eventId": f"{self._source}-{self._events + number:08d}", "action": "OBSERVE",
+                                              "source": self._source, **fields}}
+
+    def _arrive(self, c: dict, now: int) -> list[dict]:
+        unit, station, at = c["unitId"], c["station"], millis(c["scannedAt"])
+        need(station in self.approved.stations, f"{station} is not an approved station")
+        need(unit in self.order_of, f"unit {unit} has no order")
+        order = self._known_order(self.order_of[unit], "AllowedToStart", "Running")
+        need(not self._open(unitId=unit), f"unit {unit} is still in a station")
+        need(not self._open(readPoint=station), f"{station} is occupied")
+        need(at <= now, "scanned after it was received")
+        for v in self.visits:
+            if v["arrival"]["unitId"] == unit or v["arrival"]["readPoint"] == station:
+                need(v["departure"]["eventTime"] <= at, "scanned before an earlier visit ended")
+        seq = 1 + sum(v["arrival"]["readPoint"] == station for v in self.visits)
+        event = self._event(1, bizStep=ARRIVING, readPoint=station, unitId=unit, visitSeq=seq, eventTime=at, recordTime=now)
+        start = [self._order(order["orderId"], unit, "Running", now)] if order["state"] == "AllowedToStart" else []
+        return [*start, event]
+
+    def _depart(self, c: dict, now: int) -> list[dict]:
+        need(c["station"] in self.approved.stations, f"{c['station']} is not an approved station")
+        visit = self._open(unitId=c["unitId"], readPoint=c["station"])
+        need(visit, f"unit {c['unitId']} did not arrive at {c['station']}")
+        at = millis(c["scannedAt"])
+        need(visit["arrival"]["eventTime"] < at <= now, "a departure lies after its arrival and is not in the future")
+        return [self._departure(1, visit["arrival"], at, now)]
+
+    def _departure(self, number: int, arrival: dict, at: int, now: int) -> dict:
+        kept = {k: arrival[k] for k in ("readPoint", "unitId", "visitSeq")}
+        return self._event(number, bizStep=DEPARTING, arrivalEventId=arrival["eventId"], eventTime=at, recordTime=now, **kept)
+
+    def _correct_departure(self, c: dict, now: int) -> list[dict]:
+        """EPCIS: the wrong event is declared an error under its own id, and a new event takes its place."""
+        visit = self._visit_of.get(c["eventId"])
+        need(visit and visit["departure"] and visit["departure"]["eventId"] == c["eventId"], f"{c['eventId']} is not a valid departure")
+        arrival, at = visit["arrival"], millis(c["scannedAt"])
+        need(at != visit["departure"]["eventTime"], "the corrected time is the recorded one")
+        need(arrival["eventTime"] < at <= now, "a departure lies after its arrival and is not in the future")
+        for v in self.visits:
+            other = v["arrival"]
+            if v is not visit and other["eventTime"] > arrival["eventTime"] \
+                    and (other["unitId"] == arrival["unitId"] or other["readPoint"] == arrival["readPoint"]):
+                need(at <= other["eventTime"], "the corrected time lies in the next visit")
+        new = self._departure(1, arrival, at, now)
+        declared = {**visit["departure"], "recordTime": now, "errorDeclaration": {
+            "declarationTime": now, "reason": INCORRECT_DATA, "correctiveEventIDs": [new["data"]["eventId"]]}}
+        return [{"type": "occupancy", "data": declared}, new]
+
+    def _apply_occupancy(self, event: dict) -> None:
+        if "errorDeclaration" in event:
+            self._visit_of[event["eventId"]]["departure"] = None
+            return
+        self._events += 1
+        if event["bizStep"] == ARRIVING:
+            visit = {"arrival": event, "departure": None}
+            self.visits.append(visit)
+        else:
+            visit = self._visit_of[event["arrivalEventId"]]
+            visit["departure"] = event
+        self._visit_of[event["eventId"]] = visit
+
+    # -- quality incidents ---------------------------------------------------------------------------
+
+    @staticmethod
+    def _suspect(c: dict, now: int) -> dict:
+        start, end = millis(c["suspectFrom"]), None if c["suspectTo"] is None else millis(c["suspectTo"])
+        need(start <= now and (end is None or start < end <= now), "the suspect interval is empty or in the future")
+        return {"suspectFrom": start, "suspectTo": end, "status": "open" if end is None else "closed"}
+
+    def _report(self, c: dict, now: int) -> list[dict]:
+        need(c["incidentId"] not in self.incidents, f"incident {c['incidentId']} exists")
+        need(c["equipment"] in self.approved.equipment, f"{c['equipment']} is not in the approved hierarchy")
+        station = next((s for s in self.approved.stations if (c["equipment"] + ":").startswith(s + ":")), None)
+        need(station, f"{c['equipment']} is not in a station")
+        need(c["kind"] in self.approved.incident["kinds"], f"kind {c['kind']!r} is not approved for this line")
+        detected = millis(c["detectedAt"])
+        need(detected <= now, "detected after it was received")
+        return [{"type": "incident", "data": {
+            "incidentId": c["incidentId"], "revision": 1, "stationRef": station, "equipmentRef": c["equipment"], "kind": c["kind"],
+            "detectedAt": detected, "revisionEventTime": detected, **self._suspect(c, now), "evidenceRef": c["evidenceRef"],
+            "source": c["source"]}}]
+
+    def _next_revision(self, c: dict, now: int, **changed: object) -> list[dict]:
+        known = self.incidents.get(c["incidentId"])
+        need(known, f"no incident {c['incidentId']}")
+        last = known[-1]
+        need(last["status"] != "withdrawn", f"incident {c['incidentId']} is withdrawn")
+        need(now > last["revisionEventTime"], "a revision is later than the one before it")
+        need(any(last[k] != v for k, v in changed.items()), "the revision changes nothing")
+        return [{"type": "incident", "data": {**last, "revision": last["revision"] + 1, "revisionEventTime": now, **changed}}]
+
+    def _revise(self, c: dict, now: int) -> list[dict]:
+        return self._next_revision(c, now, **self._suspect(c, now))
+
+    def _withdraw(self, c: dict, now: int) -> list[dict]:
+        return self._next_revision(c, now, status="withdrawn")
+
+    def held_units(self, incident_id: str) -> list[str]:
+        """Units that were in the incident's station during the suspect interval. Which of them the suspect
+        tool worked on is Forseti's question."""
+        need(incident_id in self.incidents, f"no incident {incident_id}")
+        i = self.incidents[incident_id][-1]
+        if i["status"] == "withdrawn":
+            return []
+        return sorted({v["arrival"]["unitId"] for v in self.visits if v["arrival"]["readPoint"] == i["stationRef"]
+                       and (i["suspectTo"] is None or v["arrival"]["eventTime"] < i["suspectTo"])
+                       and (v["departure"] is None or v["departure"]["eventTime"] > i["suspectFrom"])})
+
+    # -- material ------------------------------------------------------------------------------------
+
+    def _material(self, c: dict, now: int, kind: str, **fields: object) -> list[dict]:
+        at = millis(c["happenedAt"])
+        need(at <= now, "happened after it was received")
+        return [{"type": "genealogy", "data": {
+            "type": kind, "eventID": f"urn:sindri:event:{self.approved.stream}:{len(self.genealogy.events) + 1:08d}",
+            "eventTime": stamp(at), "recordTime": stamp(now), "eventTimeZoneOffset": "+00:00", **fields}}]
+
+    def _receive_coils(self, c: dict, now: int) -> list[dict]:
+        records = self._material(c, now, "ObjectEvent", action="OBSERVE", bizStep="receiving", epcList=c["epcList"])
+        return self._checked_material(records)
+
+    def _transform(self, c: dict, now: int) -> list[dict]:
+        lists = {k: c[k] for k in ("inputEPCList", "inputQuantityList", "outputEPCList", "outputQuantityList") if c[k]}
+        return self._checked_material(self._material(c, now, "TransformationEvent", **lists))
+
+    def _checked_material(self, records: list[dict]) -> list[dict]:
+        event = records[0]["data"]
+        error = next(iter(self._schemas["genealogy"].iter_errors(event)), None)
+        need(error is None, f"genealogy {error and error.json_path}: {error and error.message}")
+        why = self.genealogy.problem(event)
+        need(why is None, why)
+        for unit in event.get("outputEPCList", []):
+            if unit.startswith("urn:sindri:unit:"):
+                need(self._unit_id.fullmatch(unit.rsplit(":", 1)[1]), f"{unit} is not a unit id of this line")
+        return records
