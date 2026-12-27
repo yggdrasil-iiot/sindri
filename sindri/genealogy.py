@@ -8,9 +8,12 @@ sat on; ``carriers`` says how sure that is.
 
 from __future__ import annotations
 
-from sindri.carriers import Carriers
+from sindri.carriers import PAINT, Carriers
 
 COIL = "urn:sindri:coil:"
+UNIT = "urn:sindri:unit:"
+LOCATION = "urn:sindri:loc:"  # followed by the ISA-95 path of the station
+START = "sindri:startTime"
 
 
 def _items(event: dict, side: str) -> list[str]:
@@ -99,6 +102,42 @@ class Genealogy:
     def made_of(self, material: str) -> dict[str, bool]:
         """Everything that went into the material -> True if confirmed."""
         return {m: found[material] for m in [*self._links, *self._painted()] if material in (found := self.made_from(m))}
+
+    def worked_on(self, station: str, start: str, end: str | None) -> dict[str, bool] | None:
+        """Bodies that hold something worked on at the station between start and end, the end not included -> True if
+        certain. None if no work is recorded there, which is not the same as no body.
+
+        Here the work is suspect, not the material: all of a lot it made is, and it does not matter which of two coils
+        went in. Work that lies partly outside the time may have been good, so what it made is only a candidate. So is
+        work of the same kind that was recorded without a place."""
+        coats = list(self.carriers.coats.values())
+        works = [e for e in self.events if e["type"] == "TransformationEvent"] + coats
+        place = {"id": LOCATION + station}
+        kinds = {PAINT in e for e in works if e.get("readPoint") == place}
+        if not kinds:
+            return None
+
+        def suspect(e: dict) -> bool | None:
+            began, ended = e.get(START, e["eventTime"]), e["eventTime"]
+            if e.get("readPoint", place) != place or (PAINT in e) not in kinds:
+                return None
+            if not (end is None or began < end) or not (ended > start or began == start):
+                return None
+            return "readPoint" in e and start <= began and (end is None or ended <= end)
+
+        found: dict[str, bool] = {}
+        for e in works:  # an output is always recorded after its inputs
+            own = suspect(e)
+            if PAINT in e:
+                made = {} if own is None else {unit: own and sure for unit, sure in self.carriers.units(e).items()}
+            else:
+                inputs, outputs = ([*_items(e, side), *_lots(e, side)] for side in ("input", "output"))
+                into = [found[m] for m in inputs if m in found]
+                no_choice = len(inputs) == 1 or len(outputs) == 1 and bool(_items(e, "output"))
+                made = dict.fromkeys(outputs, bool(own) or no_choice and any(into)) if own is not None or into else {}
+            for m, sure in made.items():
+                found[m] = found.get(m, False) or sure
+        return {m: sure for m, sure in found.items() if m.startswith(UNIT)}
 
     def knows(self, material: str) -> bool:
         return material in self._known

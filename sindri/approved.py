@@ -34,6 +34,7 @@ class Approved:
     stream: str
     equipment: frozenset[str]
     stations: frozenset[str]
+    line: frozenset[str]  # the stations of the line the stream is named after: cars are scanned there and its tools take orders
     occupancy: dict
     incident: dict
 
@@ -97,9 +98,10 @@ def load(release: Path, approval: Path, trusted_keys: Path) -> Approved:
             return json.loads(content)
 
         paths = _paths(approved(HIERARCHY)["nodes"])
+        stations = frozenset(p for p, n in paths.items() if n["equipmentLevel"] == STATION_LEVEL)
         return Approved(
             approval_sha256=hashlib.sha256(raw).hexdigest(), stream=predicate["streamId"], equipment=frozenset(paths),
-            stations=frozenset(p for p, n in paths.items() if n["equipmentLevel"] == STATION_LEVEL),
+            stations=stations, line=frozenset(p for p in stations if paths[p]["parentEquipmentInstanceId"] == predicate["streamId"]),
             occupancy=approved(OCCUPANCY_BINDING), incident=approved(INCIDENT_BINDING))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise ApprovalError(f"cannot read the approved files: {e!r}") from e

@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     verbs.add_parser("apply", help="record commands").add_argument("files", type=Path, nargs="+")
     verbs.add_parser("export", help="write the files other systems read").add_argument("--out", type=Path, required=True)
     verbs.add_parser("trace", help="what a material is made of and went into").add_argument("material")
-    verbs.add_parser("hold", help="units in the station of an incident").add_argument("incident")
+    verbs.add_parser("hold", help="units to hold for an incident").add_argument("incident")
     verb = verbs.add_parser("attest", help="co-sign a command that carries one of our work permits")
     verb.add_argument("proposal", type=Path)
     verb.add_argument("--as", dest="principal", required=True, help="the name our key is registered under")
@@ -102,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.verb == "trace":
             print(json.dumps(_trace(plant, args.material)))
         else:
-            print(json.dumps({"incident": args.incident, "units": plant.held_units(args.incident)}))
+            print(json.dumps({"incident": args.incident, **plant.hold(args.incident)}))
         return 0
     except Refused as e:
         print(f"refused: {e}", file=sys.stderr)
