@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator
 
 from sindri.approved import Approved, ApprovalError
 from sindri.carriers import IDENTITY, PAINT, Carriers
-from sindri.genealogy import Genealogy
+from sindri.genealogy import LOCATION, START, UNIT, Genealogy
 from sindri.journal import encode
 
 ARRIVING = "urn:epcglobal:cbv:bizstep:arriving"
@@ -26,9 +26,9 @@ DEPARTING = "urn:epcglobal:cbv:bizstep:departing"
 INCORRECT_DATA = "urn:epcglobal:cbv:er:incorrect_data"
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 _COMMON = {"commandId", "receivedAt", "op"}
-_OPTIONAL = {"create-order": {"operations", "model"}, "transform": {"model"}, "paint": {"repaintReason"}}
+_OPTIONAL = {"create-order": {"operations", "model"}, "transform": {"model", "station", "startedAt"},
+             "paint": {"repaintReason", "station", "startedAt"}}
 _NAME = re.compile(r"[A-Za-z0-9.-]+")
-UNIT = "urn:sindri:unit:"
 
 
 class Refused(Exception):
@@ -73,7 +73,7 @@ class Plant:
         self._schemas = {
             "occupancy": _schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
             "incident": _schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
-            "genealogy": _schema("genealogy-1.1.0.schema.json")}
+            "genealogy": _schema("genealogy-1.2.0.schema.json")}
         self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
         self._source, = approved.occupancy["sources"]
         self.commands: dict[str, bytes] = {}
@@ -173,15 +173,15 @@ class Plant:
         return {"type": "order", "data": {**order, "state": state, "at": now}}
 
     def _operations(self, given: object) -> list[dict]:
-        """The joining process each tool must run for this unit. A tool is an approved equipment directly in a station."""
+        """The joining process each tool must run for this unit. A tool is an approved equipment directly in a station of the line."""
         need(isinstance(given, list) and given, "operations is a list with at least one entry")
         for operation in given:
             need(isinstance(operation, dict) and operation.keys() == {"equipment", "joiningProcessId"}
                  and all(isinstance(v, str) and v for v in operation.values()),
                  "an operation takes exactly equipment and joiningProcessId, both texts")
             tool = operation["equipment"]
-            need(tool in self.approved.equipment and tool.rpartition(":")[0] in self.approved.stations,
-                 f"{tool} is not an approved tool of a station")
+            need(tool in self.approved.equipment and tool.rpartition(":")[0] in self.approved.line,
+                 f"{tool} is not an approved tool of a station of the line")
         tools = [operation["equipment"] for operation in given]
         need(len(set(tools)) == len(tools), "one tool has two operations")
         return given
@@ -267,9 +267,14 @@ class Plant:
 
     def _arrive(self, c: dict, now: int) -> list[dict]:
         unit, station, at = c["unitId"], c["station"], millis(c["scannedAt"])
-        need(station in self.approved.stations, f"{station} is not an approved station")
+        need(station in self.approved.line, f"{station} is not an approved station of the line")
         need(unit in self.order_of, f"unit {unit} has no order")
         order = self._known_order(self.order_of[unit], "AllowedToStart", "Running")
+        event = self._arrival(unit, station, at, now)
+        start = [self._order(order, "Running", now)] if order["state"] == "AllowedToStart" else []
+        return [*start, event]
+
+    def _arrival(self, unit: str, station: str, at: int, now: int) -> dict:
         need(not self._open(unitId=unit), f"unit {unit} is still in a station")
         need(not self._open(readPoint=station), f"{station} is occupied")
         need(at <= now, "scanned after it was received")
@@ -277,9 +282,7 @@ class Plant:
             if v["arrival"]["unitId"] == unit or v["arrival"]["readPoint"] == station:
                 need(v["departure"]["eventTime"] <= at, "scanned before an earlier visit ended")
         seq = 1 + sum(v["arrival"]["readPoint"] == station for v in self.visits)
-        event = self._event(1, bizStep=ARRIVING, readPoint=station, unitId=unit, visitSeq=seq, eventTime=at, recordTime=now)
-        start = [self._order(order, "Running", now)] if order["state"] == "AllowedToStart" else []
-        return [*start, event]
+        return self._event(1, bizStep=ARRIVING, readPoint=station, unitId=unit, visitSeq=seq, eventTime=at, recordTime=now)
 
     def _depart(self, c: dict, now: int) -> list[dict]:
         need(c["station"] in self.approved.stations, f"{c['station']} is not an approved station")
@@ -298,6 +301,7 @@ class Plant:
         visit = self._visit_of.get(c["eventId"])
         need(visit and visit["departure"] and visit["departure"]["eventId"] == c["eventId"], f"{c['eventId']} is not a valid departure")
         arrival, at = visit["arrival"], millis(c["scannedAt"])
+        need(arrival["readPoint"] in self.approved.line, "this departure is the end of the work that made the body")
         need(at != visit["departure"]["eventTime"], "the corrected time is the recorded one")
         need(arrival["eventTime"] < at <= now, "a departure lies after its arrival and is not in the future")
         for v in self.visits:
@@ -359,11 +363,24 @@ class Plant:
     def _withdraw(self, c: dict, now: int) -> list[dict]:
         return self._next_revision(c, now, status="withdrawn")
 
-    def held_units(self, incident_id: str) -> list[str]:
-        """Units that were in the incident's station during the suspect interval. Which of them the suspect
-        tool worked on is Forseti's question."""
+    def hold(self, incident_id: str) -> dict:
+        """What to hold for an incident. Cars are seen in a station of the line and in one that makes bodies; which of them
+        the suspect tool worked on is Forseti's question. Any other station works on what a car is made of, or on a body
+        that is known by its skid, so the genealogy answers, with how sure it is."""
         need(incident_id in self.incidents, f"no incident {incident_id}")
         i = self.incidents[incident_id][-1]
+        station = i["stationRef"]
+        if station in self.approved.line or any(v["arrival"]["readPoint"] == station for v in self.visits):
+            return {"units": self._units_in(i)}
+        found = self.genealogy.worked_on(station, stamp(i["suspectFrom"]), None if i["suspectTo"] is None else stamp(i["suspectTo"]))
+        need(found is not None, f"no work is recorded at {station}: the records do not say which units to hold")
+        if i["status"] == "withdrawn":
+            found = {}
+        names = {unit.removeprefix(UNIT): sure for unit, sure in found.items()}
+        return {"units": sorted(names), "confirmed": sorted(u for u, sure in names.items() if sure),
+                "candidate": sorted(u for u, sure in names.items() if not sure)}
+
+    def _units_in(self, i: dict) -> list[str]:
         if i["status"] == "withdrawn":
             return []
         return sorted({v["arrival"]["unitId"] for v in self.visits if v["arrival"]["readPoint"] == i["stationRef"]
@@ -379,6 +396,16 @@ class Plant:
             "type": kind, "eventID": f"urn:sindri:event:{self.approved.stream}:{len(self.genealogy.events) + 1:08d}",
             "eventTime": stamp(at), "recordTime": stamp(now), "eventTimeZoneOffset": "+00:00", **fields}}]
 
+    def _place(self, c: dict) -> dict:
+        """Where the work was done and when it began. Both are given or neither: an incident is about a station and a time."""
+        need(("station" in c) == ("startedAt" in c), "station and startedAt are given together")
+        if "station" not in c:
+            return {}
+        station, began = c["station"], millis(c["startedAt"])
+        need(station in self.approved.stations - self.approved.line, f"{station} is not an approved station for this work")
+        need(began < millis(c["happenedAt"]), "the work ended before it began")
+        return {"readPoint": {"id": LOCATION + station}, START: stamp(began)}
+
     def _receive_coils(self, c: dict, now: int) -> list[dict]:
         records = self._material(c, now, "ObjectEvent", action="OBSERVE", bizStep="receiving", epcList=c["epcList"])
         return self._checked_material(records)
@@ -390,7 +417,15 @@ class Plant:
                  and all(isinstance(m, str) and m.startswith(UNIT) for m in c["outputEPCList"]), "only bodies have a model")
             need(not any(m.removeprefix(UNIT) in self.order_of for m in c["outputEPCList"]), "the unit already has an order without a model")
             lists["ilmd"] = {"sindri:model": c["model"]}
-        return self._checked_material(self._material(c, now, "TransformationEvent", **lists))
+        records = self._checked_material(self._material(c, now, "TransformationEvent", **lists, **self._place(c)))
+        bodies = [m.removeprefix(UNIT) for m in c["outputEPCList"] if m.startswith(UNIT)]
+        seen = any(v["arrival"]["readPoint"] not in self.approved.line for v in self.visits)
+        need("station" in c or not (bodies and seen), "bodies are recorded with their station by now: one without would be missed")
+        if "station" in c and bodies:  # the body was in the station while it was made
+            need(len(bodies) == len(c["outputEPCList"]) + len(c["outputQuantityList"]) == 1, "a station makes one body at a time")
+            arrival = self._arrival(bodies[0], c["station"], millis(c["startedAt"]), now)
+            records += [arrival, self._departure(2, arrival["data"], millis(c["happenedAt"]), now)]
+        return records
 
     def _well_formed(self, event: dict) -> None:
         error = next(iter(self._schemas["genealogy"].iter_errors(event)), None)
@@ -456,7 +491,7 @@ class Plant:
         need(bool(earlier) == ("repaintReason" in c), "a repaint has a reason, a first coat has none")
         reason = {k: c[k] for k in ("repaintReason",) if k in c}
         records = self._material(c, now, "ObjectEvent", action="OBSERVE", bizStep="other", epcList=[load.unit], **{
-            PAINT: {"carrier": load.carrier, "batches": batches, "colour": colours.pop(), "coat": len(earlier) + 1, **reason}})
+            PAINT: {"carrier": load.carrier, "batches": batches, "colour": colours.pop(), "coat": len(earlier) + 1, **reason}}, **self._place(c))
         self._well_formed(records[0]["data"])
         return records
 
@@ -535,6 +570,6 @@ class Plant:
             count[unit] += 1
             if coat["epcList"] != [unit] or coat[PAINT]["coat"] != count[unit]:
                 wrong.append((coat, add(coat["eventTime"], kind="ObjectEvent", action="OBSERVE", bizStep="other", epcList=[unit],
-                                        **{PAINT: {**coat[PAINT], "coat": count[unit]}})))
+                                        **{PAINT: {**coat[PAINT], "coat": count[unit]}}, **{k: coat[k] for k in ("readPoint", START) if k in coat})))
         declared = [self._wrong(event, now, right) for event, right in sorted(wrong, key=lambda w: w[0]["action"], reverse=True)]
         return [{"type": "genealogy", "data": event} for event in [*declared, *new]]

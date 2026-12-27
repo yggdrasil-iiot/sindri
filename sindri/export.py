@@ -16,6 +16,7 @@ FILES = {"occupancy": "occupancy.jsonl", "incident": "incidents.jsonl", "genealo
          "permit": "permits.jsonl"}
 _SCHEMA = {"occupancy": "urn:forseti:schema:occupancy:1.0.0", "incident": "urn:forseti:schema:incident:1.0.0",
            "genealogy": "urn:sindri:schema:genealogy:1.1.0", "permit": "urn:bifrost:schema:work-permit:1.0.0"}
+_LOCATED = "urn:sindri:schema:genealogy:1.2.0"  # only an event that says where it happened needs the newer version
 _EVENT = {"permit": "work-permit"}
 
 
@@ -35,7 +36,7 @@ def events(entries: list[dict], stream: str) -> Iterator[tuple[str, bytes]]:
             known = stamp(millis(entry["command"]["receivedAt"]))
             yield kind, encode({
                 "specversion": "1.0", "id": f"{number:08d}-{part}", "source": f"urn:sindri:{stream}", "type": f"sindri.{_EVENT.get(kind, kind)}.recorded",
-                "time": _time(kind, data, known), "knownat": known, "dataschema": _SCHEMA[kind],
+                "time": _time(kind, data, known), "knownat": known, "dataschema": _LOCATED if "readPoint" in data and kind == "genealogy" else _SCHEMA[kind],
                 "datacontenttype": "application/json", "data": data})
 
 
