@@ -105,7 +105,21 @@ python -m sindri --data data $RELEASE attest proposal.json --as sindri --key sin
 
 그 스테이션에 기록된 작업이 하나도 없으면 빈 목록 대신 거부하고 종료 코드 1로 끝냅니다.
 
-`arrive`와 작업지시의 공구는 조립 라인의 스테이션만 받습니다.
+## 검사와 출하
+
+`define-product`에 `inspections`를 넣으면 차종마다 검사 항목과 검사할 스테이션을 정합니다. 측정 항목에는 EPCIS가 정한 UN/CEFACT 코드 단위를 넣고, 하한이나 상한을 하나 이상 함께 넣습니다. 작업지시는 검증에 쓴 개정의 목록을 보관합니다. 스테이션에 있는 차의 측정값이나 합격 여부는 `inspect`로 기록하며, 측정값의 합격 여부는 Sindri가 작업지시의 한계와 비교해 정합니다. 불합격 항목의 수리는 `rework`로 기록합니다.
+
+모든 항목의 마지막 검사가 합격이어야 작업지시를 끝내고 `ship`으로 출하할 수 있습니다. 불합격은 그 항목을 수리하고 다시 검사해 합격해야 풀리며, 수리 없이 다시 재는 것은 인정하지 않습니다. 부품을 달거나 떼면 그 전의 검사는 모두 무효가 됩니다. 품질 사건으로 보류된 차는 `clear-unit`으로 확인을 기록해야 출하할 수 있고, 사건이 개정되면 다시 확인해야 합니다. `hold`는 확인한 차(`cleared`)와 이미 출하한 차(`shipped`)도 알려 줍니다.
+
+이 기록은 EPCIS 2.0 `ObjectEvent`이며 업무 단계는 CBV의 `inspecting`, `repairing`, `shipping`입니다. 측정값은 `sensorElementList`에 담고, 형식은 `sindri/schemas/genealogy-1.4.0.schema.json`입니다.
+
+## 스테이션 용도
+
+승인된 릴리스에 `payload/data/station-use-0.json`이 있으면 Sindri는 그 파일로 스테이션의 용도를 정합니다. `scannedStations`는 차의 도착과 출발을 기록하는 곳이고, `toolStations`는 작업지시로 공구를 지정할 수 있는 곳입니다. `capacities`는 한 번에 여러 대가 머무는 곳의 대수입니다.
+
+파일의 해시와 서명은 Bifrost가 승인한 것이어야 합니다. 승인된 계층에 없는 스테이션이 있거나 파일이 둘이면 시작하지 않습니다.
+
+파일이 없는 릴리스에서는 스트림 이름과 같은 라인의 스테이션이 도착·출발과 공구를 맡으며, 한 스테이션에 한 대만 들어갑니다.
 
 ## 사용법
 
