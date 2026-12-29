@@ -22,10 +22,13 @@ _LOCATED = "urn:sindri:schema:genealogy:1.2.0"  # only an event that says where 
 _ASSEMBLED = "urn:sindri:schema:genealogy:1.3.0"  # and so do parts
 _INSPECTED = "urn:sindri:schema:genealogy:1.4.0"  # and inspection, repair and shipping
 _LAYERED = "urn:sindri:schema:genealogy:1.5.0"  # and a coat that names its layer
+_MADE = "urn:sindri:schema:genealogy:1.6.0"  # and a part that was made here
 _EVENT = {"permit": "work-permit"}
 
 
 def _schema(kind: str, data: dict) -> str:
+    if kind == "genealogy" and NUMBER in data.get("ilmd", {}):
+        return _MADE
     if kind == "genealogy" and "layer" in data.get(PAINT, {}):
         return _LAYERED
     if kind == "genealogy" and data.get("bizStep") in ("inspecting", "repairing", "shipping"):

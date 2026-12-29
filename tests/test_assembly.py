@@ -72,8 +72,12 @@ class Cars:
     """Commands in the order of their time. Of those of one moment, work comes before the car leaves and before the next one arrives."""
 
     def __init__(self, *more):
-        self.plant, self.entries = Plant(rules()), []
-        for end, op, fields in sorted([*BUILT, *more], key=lambda w: (w[0], ["depart", "arrive"].index(w[1]) + 1 if w[1] in ("depart", "arrive") else 0)):
+        self.rules = rules()
+        self.start([*BUILT, *more])
+
+    def start(self, work):
+        self.plant, self.entries = Plant(self.rules), []
+        for end, op, fields in sorted(work, key=lambda w: (w[0], ["depart", "arrive"].index(w[1]) + 1 if w[1] in ("depart", "arrive") else 0)):
             self.give(end, op, fields)
 
     def give(self, received_at, op, fields):
