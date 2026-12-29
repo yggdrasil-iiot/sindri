@@ -113,6 +113,16 @@ python -m sindri --data data $RELEASE attest proposal.json --as sindri --key sin
 
 이 기록은 EPCIS 2.0 `ObjectEvent`이며 업무 단계는 CBV의 `inspecting`, `repairing`, `shipping`입니다. 측정값은 `sensorElementList`에 담고, 형식은 `sindri/schemas/genealogy-1.4.0.schema.json`입니다.
 
+## 도장 층과 건조
+
+`define-product`에 `coats`를 넣으면 차종마다 칠할 층을 아래부터 순서대로 정합니다. 층마다 칠하는 스테이션을 적고, 굽는 층에는 건조로 스테이션과 최소 시간(초)을 함께 적습니다. 작업지시는 만들 때의 목록을 보관합니다.
+
+`paint`의 `layer`에는 층 이름을 적습니다. 목록에 없는 층, 정하지 않은 스테이션, 아래층이 아직 없는 층은 거부합니다. 칠한 횟수는 층마다 세며, 같은 층을 다시 칠하려면 `repaintReason`이 있어야 합니다.
+
+빠진 층이 있거나 아래층을 다시 칠한 뒤 위층을 다시 칠하지 않았으면 작업지시를 끝낼 수 없습니다. 마지막으로 칠한 뒤 건조로에 머문 시간이 모자랄 때도 마찬가지입니다. 머문 시간은 건조로의 도착과 출발 기록으로 계산하며, 다시 칠하면 그전의 검사는 모두 무효가 됩니다.
+
+`trace`의 `coats`는 차마다 층과 도료 배치를 알려 줍니다. 건조로의 품질 사건을 `hold`로 물으면 의심 구간에 그 안에 있던 차를 모두 답합니다. 층이 있는 기록의 형식은 `sindri/schemas/genealogy-1.5.0.schema.json`입니다.
+
 ## 스테이션 용도
 
 승인된 릴리스에 `payload/data/station-use-0.json`이 있으면 Sindri는 그 파일로 스테이션의 용도를 정합니다. `scannedStations`는 차의 도착과 출발을 기록하는 곳이고, `toolStations`는 작업지시로 공구를 지정할 수 있는 곳입니다. `capacities`는 한 번에 여러 대가 머무는 곳의 대수입니다.

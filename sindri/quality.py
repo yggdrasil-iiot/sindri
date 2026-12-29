@@ -2,7 +2,7 @@
 
 A characteristic is good when its last inspection passed and nothing after it makes that doubtful. A failure is over
 only when a repair names the characteristic and a later inspection passes: measuring again until it passes is no repair.
-A part that is put on or taken off afterwards makes every earlier inspection of the car doubtful.
+A part that is put on or taken off afterwards makes every earlier inspection of the car doubtful, and so does a coat of paint.
 """
 
 from __future__ import annotations
@@ -43,8 +43,8 @@ class Quality:
             found = found - set(e[REPAIRED]) if e["bizStep"] == "repairing" else found | {k for k, passed in results(e).items() if not passed}
         return found
 
-    def problem(self, unit: str, wanted: list[dict], assembly: Assembly) -> str | None:
-        """Why the car may not leave, or None if everything the definition asks for is good."""
+    def problem(self, unit: str, wanted: list[dict], assembly: Assembly, painted: str = "") -> str | None:
+        """Why the car may not leave, or None if everything the definition asks for is good. painted: when its last coat was done."""
         failed, passed, repaired = self.failed(unit), {}, set()
         for e in self.events.get(unit, []):
             if e["bizStep"] == "repairing":
@@ -60,4 +60,6 @@ class Quality:
                 return f"{name} was not inspected" + (" after its repair" if name in repaired else "")
             if passed[name] < changed:
                 return f"{name} was not inspected after the last work on its parts"
+            if passed[name] < painted:
+                return f"{name} was not inspected after the last coat"
         return None
