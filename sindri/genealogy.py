@@ -4,17 +4,18 @@ A link is *confirmed* when both ends were read one by one and the event leaves n
 input, or it had one output, which then holds every input. Any other link, and any link through a lot,
 is a *candidate*. A path is confirmed when all its links are. Paint reaches a body through the skid it
 sat on; ``carriers`` says how sure that is. A part is in the car it is on; ``assembly`` keeps that.
+``quality`` keeps what was inspected, repaired and shipped.
 """
 
 from __future__ import annotations
 
 from sindri.assembly import Assembly
 from sindri.carriers import PAINT, Carriers
+from sindri.quality import START, Quality
 
 COIL = "urn:sindri:coil:"
 UNIT = "urn:sindri:unit:"
 LOCATION = "urn:sindri:loc:"  # followed by the ISA-95 path of the station
-START = "sindri:startTime"
 NUMBER = "sindri:partNumber"
 
 
@@ -37,6 +38,7 @@ class Genealogy:
         self.models: dict[str, str] = {}      # body -> its model, if it was given one
         self.carriers = Carriers()
         self.assembly = Assembly()
+        self.quality = Quality()
         self._paint: dict[str, dict[str, bool]] | None = {}  # None: to be worked out again
 
     def problem(self, event: dict) -> str | None:
@@ -64,6 +66,9 @@ class Genealogy:
             self.events.append(event)
         if event["type"] == "AssociationEvent":
             self.assembly.apply(event)
+            return
+        if event.get("bizStep") in ("inspecting", "repairing", "shipping"):
+            self.quality.apply(event)
             return
         if event["type"] == "AggregationEvent" or event["type"] == "ObjectEvent" and event.get("bizStep") != "receiving":
             self.carriers.apply(event)

@@ -16,6 +16,7 @@ from sindri.export import export
 from sindri.genealogy import LOCATION
 from sindri.journal import Journal, JournalError, replace_file
 from sindri.plant import Plant, Refused, millis, stamp
+from sindri.quality import REPAIRED, results
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict:
@@ -67,6 +68,12 @@ def _trace(plant: Plant, material: str) -> dict:
     if work := plant.genealogy.assembly.history(material):
         answer["assembly"] = [{"time": e["eventTime"], "action": e["bizStep"], "parent": e["parentID"], "parts": e["childEPCs"],
                                "station": e["readPoint"]["id"].removeprefix(LOCATION)} for e in work]
+    quality = plant.genealogy.quality
+    if material in quality.events:
+        answer["quality"] = [{"time": e["eventTime"], "station": e["readPoint"]["id"].removeprefix(LOCATION),
+                              **({"repaired": e[REPAIRED]} if REPAIRED in e else {"passed": results(e)})} for e in quality.events[material]]
+    if material in quality.shipped:
+        answer["shipped"] = quality.shipped[material]
     return answer
 
 

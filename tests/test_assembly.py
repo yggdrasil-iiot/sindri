@@ -28,7 +28,7 @@ OPERATIONS = [{"equipment": STATION + "1:nutrunner1", "joiningProcessId": "TP-10
 def rules():
     known = approved.load(PLANT, PLANT / "approval.dsse.json", PLANT / "trusted-keys.jsonl")
     more = {OFF, ON, DOORS}
-    return dataclasses.replace(known, equipment=known.equipment | more, stations=known.stations | more, line=known.line | {OFF, ON})
+    return dataclasses.replace(known, equipment=known.equipment | more, stations=known.stations | more, scanned=known.scanned | {OFF, ON})
 
 
 def work(op, station, start, end, parent, *parts):

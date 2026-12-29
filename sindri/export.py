@@ -19,10 +19,13 @@ _SCHEMA = {"occupancy": "urn:forseti:schema:occupancy:1.0.0", "incident": "urn:f
            "genealogy": "urn:sindri:schema:genealogy:1.1.0", "permit": "urn:bifrost:schema:work-permit:1.0.0"}
 _LOCATED = "urn:sindri:schema:genealogy:1.2.0"  # only an event that says where it happened needs the newer version
 _ASSEMBLED = "urn:sindri:schema:genealogy:1.3.0"  # and so do parts
+_INSPECTED = "urn:sindri:schema:genealogy:1.4.0"  # and inspection, repair and shipping
 _EVENT = {"permit": "work-permit"}
 
 
 def _schema(kind: str, data: dict) -> str:
+    if kind == "genealogy" and data.get("bizStep") in ("inspecting", "repairing", "shipping"):
+        return _INSPECTED
     if kind == "genealogy" and (data["type"] == "AssociationEvent" or NUMBER in data):
         return _ASSEMBLED
     return _LOCATED if kind == "genealogy" and "readPoint" in data else _SCHEMA[kind]
