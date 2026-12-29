@@ -82,7 +82,10 @@ class Genealogy:
             self._known |= dict.fromkeys(event.get("epcList") or [q["epcClass"] for q in event["quantityList"]], event["eventTime"])
             return
         if "ilmd" in event:
-            self.models |= dict.fromkeys(event["outputEPCList"], event["ilmd"]["sindri:model"])
+            if NUMBER in event["ilmd"]:
+                self.assembly.numbers |= dict.fromkeys(event["outputEPCList"], event["ilmd"][NUMBER])
+            else:
+                self.models |= dict.fromkeys(event["outputEPCList"], event["ilmd"]["sindri:model"])
         inputs, outputs = ([*_items(event, side), *_lots(event, side)] for side in ("input", "output"))
         self._known |= dict.fromkeys(outputs, event["eventTime"])
         self._left |= _lots(event, "output")
@@ -120,14 +123,14 @@ class Genealogy:
         """Everything that went into the material -> True if confirmed."""
         return {m: found[material] for m in [*self._links, *self._painted(), *self.assembly.on] if material in (found := self.made_from(m))}
 
-    def worked_on(self, station: str, start: str, end: str | None) -> dict[str, bool] | None:
+    def worked_on(self, station: str, start: str, end: str | None, parts_only: bool = False) -> dict[str, bool] | None:
         """Bodies that hold something worked on at the station between start and end, the end not included -> True if
         certain. None if no work is recorded there, which is not the same as no body.
 
         Here the work is suspect, not the material: all of a lot it made is, and it does not matter which of two coils
         went in. Work that lies partly outside the time may have been good, so what it made is only a candidate. So is
         work of the same kind that was recorded without a place. A part that was worked on makes its car suspect; if it
-        is off the car now, only a candidate."""
+        is off the car now, only a candidate. parts_only: only the parts that were made there count."""
         coats = list(self.carriers.coats.values())
         works = [e for e in self.events if e["type"] in ("TransformationEvent", "AssociationEvent")] + coats
         place = {"id": LOCATION + station}
@@ -137,7 +140,7 @@ class Genealogy:
 
         def suspect(e: dict) -> bool | None:
             began, ended = e.get(START, e["eventTime"]), e["eventTime"]
-            if e.get("readPoint", place) != place or (PAINT in e, e["type"]) not in kinds:
+            if e.get("readPoint", place) != place or (PAINT in e, e["type"]) not in kinds or parts_only and NUMBER not in e.get("ilmd", {}):
                 return None
             if not (end is None or began < end) or not (ended > start or began == start):
                 return None

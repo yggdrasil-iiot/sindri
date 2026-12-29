@@ -78,6 +78,8 @@ python -m sindri --data data $RELEASE attest proposal.json --as sindri --key sin
 
 `define-product`에 `parts`를 넣으면 차종마다 부품 번호, 개수, 다는 스테이션, 어느 부품에 들어가는지(`into`)를 정합니다. 작업지시는 검증에 쓴 개정의 부품표를 보관합니다.
 
+패널로 만든 사이드나 문은 `transform`으로 기록합니다. 산출 부품의 번호는 `partNumber`에 적고 `station`과 `startedAt`도 함께 넣습니다. 한 명령은 부품만 만들며, 사용하는 패널은 작업을 시작할 때 이미 있어야 합니다. 만든 부품은 입고한 부품과 같이 `install`로 답니다. `trace`는 코일과 패널에서 부품을 거쳐 차까지 이어집니다. 형식은 `sindri/schemas/genealogy-1.6.0.schema.json`입니다.
+
 `trace`는 지금 달려 있는 부품을 `madeOf`와 `madeInto`에 담아 보여 줍니다. 부품을 달고 뗀 이력은 `assembly`에 시간순으로 나타납니다.
 
 | 상황 | 결과 |
@@ -87,6 +89,8 @@ python -m sindri --data data $RELEASE attest proposal.json --as sindri --key sin
 | 차가 그 스테이션에 있지 않은 시간의 작업 | 거부 |
 | 부품이 빠진 차의 작업지시 종료 | 거부 |
 | 차에서 떨어진 부품을 작업하는 스테이션의 품질 사건 | 그 부품이 달린 차는 확정, 부품이 아직 떨어져 있으면 후보 |
+
+차를 스캔하는 스테이션에서도 부품을 만들 수 있습니다. 그런 스테이션의 품질 사건을 `hold`로 조회하면 의심 구간에 안에 있던 차와 그때 만든 부품이 달린 차를 함께 답합니다. 부품 때문에 답에 든 차는 `holdingParts`에도 나옵니다.
 
 ## 작업 위치와 품질 사건
 

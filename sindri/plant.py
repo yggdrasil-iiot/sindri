@@ -29,7 +29,7 @@ PART = "urn:sindri:part:"
 INCORRECT_DATA = "urn:epcglobal:cbv:er:incorrect_data"
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 _COMMON = {"commandId", "receivedAt", "op"}
-_OPTIONAL = {"define-product": {"parts", "inspections", "coats"}, "create-order": {"operations", "model"}, "transform": {"model", "station", "startedAt"},
+_OPTIONAL = {"define-product": {"parts", "inspections", "coats"}, "create-order": {"operations", "model"}, "transform": {"model", "partNumber", "station", "startedAt"},
              "paint": {"repaintReason", "station", "startedAt", "layer"}}
 _NAME = re.compile(r"[A-Za-z0-9.-]+")
 _UNECE = re.compile(r"[A-Z0-9]{2,3}")
@@ -81,7 +81,7 @@ class Plant:
         self._schemas = {
             "occupancy": _schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
             "incident": _schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
-            "genealogy": _schema("genealogy-1.5.0.schema.json")}
+            "genealogy": _schema("genealogy-1.6.0.schema.json")}
         self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
         self._source, = approved.occupancy["sources"]
         self.commands: dict[str, bytes] = {}
@@ -466,14 +466,16 @@ class Plant:
 
     def hold(self, incident_id: str) -> dict:
         """What to hold for an incident. Cars are seen in a station of the line and in one that makes bodies; which of them
-        the suspect tool worked on is Forseti's question. Any other station works on what a car is made of, on a part that is
+        the suspect tool worked on is Forseti's question. If parts are made in such a station too, the cars that hold one made
+        then are named as well, wherever they were. Any other station works on what a car is made of, on a part that is
         off its car, or on a body that is known by its skid, so the genealogy answers, with how sure it is."""
         need(incident_id in self.incidents, f"no incident {incident_id}")
         i = self.incidents[incident_id][-1]
         station = i["stationRef"]
         if station in self.approved.scanned or any(v["arrival"]["readPoint"] == station for v in self.visits):
-            units = self._units_in(i)
-            return {"units": units, **self._left(units, incident_id)}
+            holding = self._holding_parts(i)
+            units = sorted({*self._units_in(i), *holding})
+            return {"units": units, **({"holdingParts": holding} if holding else {}), **self._left(units, incident_id)}
         found = self.genealogy.worked_on(station, stamp(i["suspectFrom"]), None if i["suspectTo"] is None else stamp(i["suspectTo"]))
         need(found is not None, f"no work is recorded at {station}: the records do not say which units to hold")
         if i["status"] == "withdrawn":
@@ -481,6 +483,13 @@ class Plant:
         names = {unit.removeprefix(UNIT): sure for unit, sure in found.items()}
         return {"units": sorted(names), "confirmed": sorted(u for u, sure in names.items() if sure),
                 "candidate": sorted(u for u, sure in names.items() if not sure), **self._left(names, incident_id)}
+
+    def _holding_parts(self, i: dict) -> list[str]:
+        """Cars that got a part which was made in the station then. Such a car may have come later, or never."""
+        if i["status"] == "withdrawn":
+            return []
+        found = self.genealogy.worked_on(i["stationRef"], stamp(i["suspectFrom"]), None if i["suspectTo"] is None else stamp(i["suspectTo"]), parts_only=True)
+        return sorted(unit.removeprefix(UNIT) for unit in found or {})
 
     def _left(self, units: list[str] | dict, incident_id: str) -> dict[str, list[str]]:
         """Which of them were cleared of the incident as it stands, and which have left the plant. Nothing if none was."""
@@ -513,9 +522,10 @@ class Plant:
             "type": kind, "eventID": f"urn:sindri:event:{self.approved.stream}:{len(self.genealogy.events) + 1:08d}",
             "eventTime": stamp(at), "recordTime": stamp(now), "eventTimeZoneOffset": "+00:00", **fields}}]
 
-    def _place(self, c: dict, unit: str | None = None) -> dict:
+    def _place(self, c: dict, unit: str | None = None, parts: bool = False) -> dict:
         """Where the work was done and when it began. Both are given or neither: an incident is about a station and a time.
-        unit: a body that may be worked on where cars are scanned, during its visit."""
+        unit: a body that may be worked on where cars are scanned, during its visit. parts: only parts are made, which may also be
+        done where cars are scanned, whether one is there or not."""
         need(("station" in c) == ("startedAt" in c), "station and startedAt are given together")
         if "station" not in c:
             return {}
@@ -524,7 +534,7 @@ class Plant:
         if unit and station in self.approved.scanned:
             self._need_there(unit, station, began, millis(c["happenedAt"]))
         else:
-            need(station in self.approved.stations - self.approved.scanned, f"{station} is not an approved station for this work")
+            need(station in self.approved.stations and (parts or station not in self.approved.scanned), f"{station} is not an approved station for this work")
         return {"readPoint": {"id": LOCATION + station}, START: stamp(began)}
 
     def _receive_coils(self, c: dict, now: int) -> list[dict]:
@@ -538,7 +548,16 @@ class Plant:
                  and all(isinstance(m, str) and m.startswith(UNIT) for m in c["outputEPCList"]), "only bodies have a model")
             need(not any(m.removeprefix(UNIT) in self.order_of for m in c["outputEPCList"]), "the unit already has an order without a model")
             lists["ilmd"] = {"sindri:model": c["model"]}
-        records = self._checked_material(self._material(c, now, "TransformationEvent", **lists, **self._place(c)))
+        parts = [m for m in c["outputEPCList"] if isinstance(m, str) and m.startswith(PART)] if isinstance(c["outputEPCList"], list) else []
+        need(bool(parts) == ("partNumber" in c), "parts that are made have a part number, and nothing else has one")
+        if parts:
+            need(len(parts) == len(c["outputEPCList"]) and "outputQuantityList" not in lists and "model" not in c, "parts are made by themselves")
+            need("station" in c, "parts are made in a station")
+            lists["ilmd"] = {NUMBER: c["partNumber"]}
+        records = self._checked_material(self._material(c, now, "TransformationEvent", **lists, **self._place(c, parts=bool(parts))))
+        if parts:
+            for m in [*c["inputEPCList"], *(q["epcClass"] for q in c["inputQuantityList"])]:
+                need(self.genealogy.existed(m, stamp(millis(c["startedAt"]))), f"{m} did not exist yet when the work began")
         bodies = [m.removeprefix(UNIT) for m in c["outputEPCList"] if m.startswith(UNIT)]
         seen = any(v["arrival"]["readPoint"] not in self.approved.scanned for v in self.visits)
         need("station" in c or not (bodies and seen), "bodies are recorded with their station by now: one without would be missed")
