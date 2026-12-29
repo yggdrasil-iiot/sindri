@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
+from sindri.genealogy import NUMBER
 from sindri.journal import encode, replace_file
 from sindri.plant import millis, stamp
 
@@ -17,7 +18,14 @@ FILES = {"occupancy": "occupancy.jsonl", "incident": "incidents.jsonl", "genealo
 _SCHEMA = {"occupancy": "urn:forseti:schema:occupancy:1.0.0", "incident": "urn:forseti:schema:incident:1.0.0",
            "genealogy": "urn:sindri:schema:genealogy:1.1.0", "permit": "urn:bifrost:schema:work-permit:1.0.0"}
 _LOCATED = "urn:sindri:schema:genealogy:1.2.0"  # only an event that says where it happened needs the newer version
+_ASSEMBLED = "urn:sindri:schema:genealogy:1.3.0"  # and so do parts
 _EVENT = {"permit": "work-permit"}
+
+
+def _schema(kind: str, data: dict) -> str:
+    if kind == "genealogy" and (data["type"] == "AssociationEvent" or NUMBER in data):
+        return _ASSEMBLED
+    return _LOCATED if kind == "genealogy" and "readPoint" in data else _SCHEMA[kind]
 
 
 def _time(kind: str, data: dict, known: str) -> str:
@@ -36,7 +44,7 @@ def events(entries: list[dict], stream: str) -> Iterator[tuple[str, bytes]]:
             known = stamp(millis(entry["command"]["receivedAt"]))
             yield kind, encode({
                 "specversion": "1.0", "id": f"{number:08d}-{part}", "source": f"urn:sindri:{stream}", "type": f"sindri.{_EVENT.get(kind, kind)}.recorded",
-                "time": _time(kind, data, known), "knownat": known, "dataschema": _LOCATED if "readPoint" in data and kind == "genealogy" else _SCHEMA[kind],
+                "time": _time(kind, data, known), "knownat": known, "dataschema": _schema(kind, data),
                 "datacontenttype": "application/json", "data": data})
 
 

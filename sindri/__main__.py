@@ -13,6 +13,7 @@ from pathlib import Path
 from sindri import approved
 from sindri.attest import attest
 from sindri.export import export
+from sindri.genealogy import LOCATION
 from sindri.journal import Journal, JournalError, replace_file
 from sindri.plant import Plant, Refused, millis, stamp
 
@@ -63,6 +64,9 @@ def _trace(plant: Plant, material: str) -> dict:
     if coats := carriers.coats_of(material):  # only those recorded for this body; madeOf also has what it may have got instead of another
         answer["coats"] = [{"time": e["eventTime"], **e["sindri:paint"], "confirmed": len(e["sindri:paint"]["batches"]) == 1 and carriers.units(e)[material]}
                            for e in coats]
+    if work := plant.genealogy.assembly.history(material):
+        answer["assembly"] = [{"time": e["eventTime"], "action": e["bizStep"], "parent": e["parentID"], "parts": e["childEPCs"],
+                               "station": e["readPoint"]["id"].removeprefix(LOCATION)} for e in work]
     return answer
 
 

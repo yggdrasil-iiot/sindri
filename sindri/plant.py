@@ -18,15 +18,16 @@ from jsonschema import Draft202012Validator
 
 from sindri.approved import Approved, ApprovalError
 from sindri.carriers import IDENTITY, PAINT, Carriers
-from sindri.genealogy import LOCATION, START, UNIT, Genealogy
+from sindri.genealogy import LOCATION, NUMBER, START, UNIT, Genealogy
 from sindri.journal import encode
 
 ARRIVING = "urn:epcglobal:cbv:bizstep:arriving"
 DEPARTING = "urn:epcglobal:cbv:bizstep:departing"
+PART = "urn:sindri:part:"
 INCORRECT_DATA = "urn:epcglobal:cbv:er:incorrect_data"
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 _COMMON = {"commandId", "receivedAt", "op"}
-_OPTIONAL = {"create-order": {"operations", "model"}, "transform": {"model", "station", "startedAt"},
+_OPTIONAL = {"define-product": {"parts"}, "create-order": {"operations", "model"}, "transform": {"model", "station", "startedAt"},
              "paint": {"repaintReason", "station", "startedAt"}}
 _NAME = re.compile(r"[A-Za-z0-9.-]+")
 
@@ -73,7 +74,7 @@ class Plant:
         self._schemas = {
             "occupancy": _schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
             "incident": _schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
-            "genealogy": _schema("genealogy-1.2.0.schema.json")}
+            "genealogy": _schema("genealogy-1.3.0.schema.json")}
         self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
         self._source, = approved.occupancy["sources"]
         self.commands: dict[str, bytes] = {}
@@ -118,6 +119,9 @@ class Plant:
             "receive-coils": (self._receive_coils, {"happenedAt", "epcList"}),
             "transform": (self._transform, {"happenedAt", "inputEPCList", "inputQuantityList", "outputEPCList",
                                             "outputQuantityList"}),
+            "receive-parts": (self._receive_parts, {"happenedAt", "epcList", "partNumber"}),
+            "install": (self._install, {"happenedAt", "startedAt", "station", "parent", "parts"}),
+            "remove": (self._remove, {"happenedAt", "startedAt", "station", "parent", "parts"}),
             "receive-paint": (self._receive_paint, {"happenedAt", "batch", "colour"}),
             "load-carrier": (self._load_carrier, {"happenedAt", "carrier", "unit"}),
             "unload-carrier": (self._unload_carrier, {"happenedAt", "carrier"}),
@@ -131,7 +135,7 @@ class Plant:
         need(command.keys() == _COMMON | fields | optional, f"{command['op']} takes exactly {sorted(_COMMON | fields)}")
         for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment", "arrivalEventId", "payloadSha256"):
             need(isinstance(command.get(name, ""), str), f"{name} is a text")
-        for name in ("model", "colour", "repaintReason"):
+        for name in ("model", "colour", "repaintReason", "partNumber"):
             need(name not in command or isinstance(command[name], str) and _NAME.fullmatch(command[name]),
                  f"{name} is letters, digits, dots and hyphens")
         now = millis(command["receivedAt"])
@@ -187,11 +191,38 @@ class Plant:
         return given
 
     def _define_product(self, c: dict, now: int) -> list[dict]:
-        """Which joining process each tool runs for a car model. Orders keep the revision they were checked against."""
+        """Which joining process each tool runs for a car model, and which parts it gets where. Orders keep the revision
+        they were checked against."""
         known, operations = self.products.get(c["model"]), self._operations(c["operations"])
-        need(known is None or self._by_tool(known["operations"]) != self._by_tool(operations), "the definition changes nothing")
+        parts = {"parts": self._part_list(c["parts"])} if "parts" in c else {}
+        need(known is None or self._by_tool(known["operations"]) != self._by_tool(operations) or known.get("parts") != parts.get("parts"),
+             "the definition changes nothing")
         return [{"type": "product", "data": {"model": c["model"], "revision": known["revision"] + 1 if known else 1,
-                                             "operations": operations, "at": now}}]
+                                             "operations": operations, **parts, "at": now}}]
+
+    def _part_list(self, given: object) -> list[dict]:
+        """Part numbers with their count, the stations that put them on and, for a part of a part, what it goes into."""
+        need(isinstance(given, list) and given, "parts is a list with at least one entry")
+        into: dict[str, str | None] = {}
+        for entry in given:
+            need(isinstance(entry, dict) and entry.keys() - {"into"} == {"partNumber", "quantity", "stations"},
+                 "a part takes exactly partNumber, quantity, stations and, if it goes into a part, into")
+            number, stations = entry["partNumber"], entry["stations"]
+            need(isinstance(number, str) and _NAME.fullmatch(number), "partNumber is letters, digits, dots and hyphens")
+            need(number not in into, f"{number} is listed twice")
+            need(type(entry["quantity"]) is int and entry["quantity"] > 0, "quantity is a whole number above zero")
+            need(isinstance(stations, list) and stations and all(isinstance(s, str) and s in self.approved.stations for s in stations),
+                 f"the stations of {number} are approved stations")
+            need(entry.get("into", "") is not None, "into is a part number")
+            into[number] = entry.get("into")
+        for number in into:
+            at, seen = into[number], {number}
+            while at is not None:
+                need(isinstance(at, str) and at in into, f"{number} goes into {at}, which is not listed")
+                need(at not in seen, f"{number} goes into itself")
+                seen.add(at)
+                at = into[at]
+        return given
 
     @staticmethod
     def _by_tool(operations: list[dict]) -> dict[str, str]:
@@ -212,6 +243,7 @@ class Plant:
             need(self._by_tool(order.get("operations", [])) == self._by_tool(product["operations"]),
                  f"the operations are not those of {c['model']} revision {product['revision']}")
             order |= {"model": c["model"], "productRevision": product["revision"]}
+            order |= {k: product[k] for k in ("parts",) if k in product}
         else:
             need(built is None, f"unit {c['unitId']} is a {built}: its order names the model")
         return [self._order(order, "NotAllowedToStart", now)]
@@ -229,6 +261,8 @@ class Plant:
     def _end_order(self, c: dict, now: int) -> list[dict]:
         order = self._known_order(c["orderId"], "Running")
         need(not self._open(unitId=order["unitId"]), f"unit {order['unitId']} is still in a station")
+        short = self.genealogy.assembly.missing(UNIT + order["unitId"], order.get("parts", []))
+        need(short is None, f"unit {order['unitId']} lacks {short}")
         return [self._order(order, "Ended", now)]
 
     # -- work permits --------------------------------------------------------------------------------
@@ -290,7 +324,14 @@ class Plant:
         need(visit, f"unit {c['unitId']} did not arrive at {c['station']}")
         at = millis(c["scannedAt"])
         need(visit["arrival"]["eventTime"] < at <= now, "a departure lies after its arrival and is not in the future")
+        need(at >= self._work_ended(visit["arrival"]), "work on the unit ended later than that")
         return [self._departure(1, visit["arrival"], at, now)]
+
+    def _work_ended(self, arrival: dict) -> int:
+        """When the last part was put on or taken off during the visit; 0 if none was."""
+        place, unit = {"id": LOCATION + arrival["readPoint"]}, UNIT + arrival["unitId"]
+        return max((millis(e["eventTime"]) for e, root in self.genealogy.assembly.events
+                    if root == unit and e["readPoint"] == place and millis(e[START]) >= arrival["eventTime"]), default=0)
 
     def _departure(self, number: int, arrival: dict, at: int, now: int) -> dict:
         kept = {k: arrival[k] for k in ("readPoint", "unitId", "visitSeq")}
@@ -304,6 +345,7 @@ class Plant:
         need(arrival["readPoint"] in self.approved.line, "this departure is the end of the work that made the body")
         need(at != visit["departure"]["eventTime"], "the corrected time is the recorded one")
         need(arrival["eventTime"] < at <= now, "a departure lies after its arrival and is not in the future")
+        need(at >= self._work_ended(arrival), "work on the unit ended later than that")
         for v in self.visits:
             other = v["arrival"]
             if v is not visit and other["eventTime"] > arrival["eventTime"] \
@@ -365,8 +407,8 @@ class Plant:
 
     def hold(self, incident_id: str) -> dict:
         """What to hold for an incident. Cars are seen in a station of the line and in one that makes bodies; which of them
-        the suspect tool worked on is Forseti's question. Any other station works on what a car is made of, or on a body
-        that is known by its skid, so the genealogy answers, with how sure it is."""
+        the suspect tool worked on is Forseti's question. Any other station works on what a car is made of, on a part that is
+        off its car, or on a body that is known by its skid, so the genealogy answers, with how sure it is."""
         need(incident_id in self.incidents, f"no incident {incident_id}")
         i = self.incidents[incident_id][-1]
         station = i["stationRef"]
@@ -440,6 +482,67 @@ class Plant:
             if unit.startswith(UNIT):
                 need(self._unit_id.fullmatch(unit.rsplit(":", 1)[1]), f"{unit} is not a unit id of this line")
         return records
+
+    # -- parts on cars --------------------------------------------------------------------------------
+    # EPCIS 7.4.6: a part that stays with the car is an association, a body on a skid is an aggregation. CBV: installing
+    # puts an object into a composite object that exists already, removing is its opposite.
+
+    def _receive_parts(self, c: dict, now: int) -> list[dict]:
+        need(isinstance(c["epcList"], list) and all(isinstance(p, str) and p.startswith(PART) for p in c["epcList"]), "epcList is a list of part ids")
+        return self._checked_material(self._material(c, now, "ObjectEvent", action="OBSERVE", bizStep="receiving", epcList=c["epcList"],
+                                                     **{NUMBER: c["partNumber"]}))
+
+    def _install(self, c: dict, now: int) -> list[dict]:
+        records, unit = self._association(c, now, "ADD", "installing")
+        parent, assembly = c["parent"], self.genealogy.assembly
+        wanted = {p["partNumber"]: p for p in self._parts_wanted(unit)}
+        for part in c["parts"]:
+            need(part not in assembly.on, f"{part} is on {assembly.on.get(part)}")
+            need(assembly.home.get(part, parent) == parent, f"{part} belongs to {assembly.home.get(part)}")
+        for number in sorted({assembly.numbers[p] for p in c["parts"]}):
+            entry = wanted.get(number)
+            need(entry and entry.get("into") == assembly.numbers.get(parent), f"the definition puts no {number} on {parent}")
+            need(c["station"] in entry["stations"], f"{number} is not put on at {c['station']}")
+            there = {*assembly.belonging(parent, number), *(p for p in c["parts"] if assembly.numbers[p] == number)}
+            need(len(there) <= entry["quantity"], f"{parent} takes {entry['quantity']} of {number}, and those that were taken off go back")
+        return records
+
+    def _remove(self, c: dict, now: int) -> list[dict]:
+        records, _ = self._association(c, now, "DELETE", "removing")
+        for part in c["parts"]:
+            need(self.genealogy.assembly.on.get(part) == c["parent"], f"{part} is not on {c['parent']}")
+        return records
+
+    def _association(self, c: dict, now: int, action: str, step: str) -> tuple[list[dict], str]:
+        """The event and the car it is about. The work lies in a visit of the car, or the part is off the car and in another station."""
+        need(c["station"] in self.approved.stations, f"{c['station']} is not an approved station")
+        began, ended = millis(c["startedAt"]), millis(c["happenedAt"])
+        need(began < ended, "the work ended before it began")
+        records = self._material(c, now, "AssociationEvent", action=action, bizStep=step, parentID=c["parent"], childEPCs=c["parts"],
+                                 readPoint={"id": LOCATION + c["station"]}, **{START: stamp(began)})
+        self._well_formed(records[0]["data"])
+        assembly, parent = self.genealogy.assembly, c["parent"]
+        for part in c["parts"]:
+            need(self.genealogy.existed(part, stamp(began)), f"{part} was not received yet")
+            need(assembly.free_since(part, moved=True) <= stamp(began), f"something later is recorded for {part}")
+        need(self.genealogy.existed(parent, stamp(ended)), f"{parent} did not exist yet")
+        need(assembly.free_since(parent, moved=False) <= stamp(began), f"something later is recorded for {parent}")
+        at, unit = assembly.root(parent), assembly.owner(parent)
+        need(unit.startswith(UNIT), f"{parent} belongs to no car yet")
+        if at == unit:
+            need(any(v["arrival"]["unitId"] == unit.removeprefix(UNIT) and v["arrival"]["readPoint"] == c["station"] and v["arrival"]["eventTime"] <= began
+                     and (v["departure"] is None or ended <= v["departure"]["eventTime"]) for v in self.visits), f"{unit} was not in {c['station']} then")
+        else:
+            need(c["station"] not in self.approved.line, f"{at} is off its car, and {c['station']} works on cars")
+        return records, unit
+
+    def _parts_wanted(self, unit: str) -> list[dict]:
+        """The parts of the car: those of its order or, before it has one, of its model."""
+        order = self.orders.get(self.order_of.get(unit.removeprefix(UNIT), ""))
+        need(order is None or order["state"] != "Ended", f"the order of {unit} has ended")
+        wanted = (order or self.products.get(self.genealogy.models.get(unit, ""), {})).get("parts")
+        need(wanted, f"no parts are defined for {unit}")
+        return wanted
 
     # -- skids and paint -----------------------------------------------------------------------------
     # EPCIS: loading and unloading are aggregations, a coat and a reading are observations of a body that

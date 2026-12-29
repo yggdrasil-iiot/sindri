@@ -3,17 +3,19 @@
 A link is *confirmed* when both ends were read one by one and the event leaves no choice: it had one
 input, or it had one output, which then holds every input. Any other link, and any link through a lot,
 is a *candidate*. A path is confirmed when all its links are. Paint reaches a body through the skid it
-sat on; ``carriers`` says how sure that is.
+sat on; ``carriers`` says how sure that is. A part is in the car it is on; ``assembly`` keeps that.
 """
 
 from __future__ import annotations
 
+from sindri.assembly import Assembly
 from sindri.carriers import PAINT, Carriers
 
 COIL = "urn:sindri:coil:"
 UNIT = "urn:sindri:unit:"
 LOCATION = "urn:sindri:loc:"  # followed by the ISA-95 path of the station
 START = "sindri:startTime"
+NUMBER = "sindri:partNumber"
 
 
 def _items(event: dict, side: str) -> list[str]:
@@ -34,6 +36,7 @@ class Genealogy:
         self.colours: dict[str, str] = {}     # paint batch -> its colour
         self.models: dict[str, str] = {}      # body -> its model, if it was given one
         self.carriers = Carriers()
+        self.assembly = Assembly()
         self._paint: dict[str, dict[str, bool]] | None = {}  # None: to be worked out again
 
     def problem(self, event: dict) -> str | None:
@@ -59,6 +62,9 @@ class Genealogy:
     def apply(self, event: dict) -> None:
         if "errorDeclaration" not in event:
             self.events.append(event)
+        if event["type"] == "AssociationEvent":
+            self.assembly.apply(event)
+            return
         if event["type"] == "AggregationEvent" or event["type"] == "ObjectEvent" and event.get("bizStep") != "receiving":
             self.carriers.apply(event)
             self._paint = None
@@ -66,6 +72,8 @@ class Genealogy:
         if event["type"] == "ObjectEvent":
             for q in event.get("quantityList", []):
                 self.colours[q["epcClass"]] = event["sindri:colour"]
+            if NUMBER in event:
+                self.assembly.numbers |= dict.fromkeys(event["epcList"], event[NUMBER])
             self._known |= dict.fromkeys(event.get("epcList") or [q["epcClass"] for q in event["quantityList"]], event["eventTime"])
             return
         if "ilmd" in event:
@@ -87,13 +95,17 @@ class Genealogy:
             self._paint = self.carriers.links()
         return self._paint
 
+    def _into(self, material: str) -> dict[str, bool]:
+        on = self.assembly.on.get(material)
+        return {on: True} if on else self._links.get(material) or self._painted().get(material, {})
+
     def made_from(self, material: str) -> dict[str, bool]:
         """Everything the material went into -> True if confirmed."""
         found: dict[str, bool] = {}
         todo = [(material, True)]
         while todo:
             at, sure = todo.pop()
-            for output, confirmed in (self._links.get(at) or self._painted().get(at, {})).items():
+            for output, confirmed in self._into(at).items():
                 if found.get(output, None) is None or (sure and confirmed and not found[output]):
                     found[output] = sure and confirmed
                     todo.append((output, sure and confirmed))
@@ -101,7 +113,7 @@ class Genealogy:
 
     def made_of(self, material: str) -> dict[str, bool]:
         """Everything that went into the material -> True if confirmed."""
-        return {m: found[material] for m in [*self._links, *self._painted()] if material in (found := self.made_from(m))}
+        return {m: found[material] for m in [*self._links, *self._painted(), *self.assembly.on] if material in (found := self.made_from(m))}
 
     def worked_on(self, station: str, start: str, end: str | None) -> dict[str, bool] | None:
         """Bodies that hold something worked on at the station between start and end, the end not included -> True if
@@ -109,17 +121,18 @@ class Genealogy:
 
         Here the work is suspect, not the material: all of a lot it made is, and it does not matter which of two coils
         went in. Work that lies partly outside the time may have been good, so what it made is only a candidate. So is
-        work of the same kind that was recorded without a place."""
+        work of the same kind that was recorded without a place. A part that was worked on makes its car suspect; if it
+        is off the car now, only a candidate."""
         coats = list(self.carriers.coats.values())
-        works = [e for e in self.events if e["type"] == "TransformationEvent"] + coats
+        works = [e for e in self.events if e["type"] in ("TransformationEvent", "AssociationEvent")] + coats
         place = {"id": LOCATION + station}
-        kinds = {PAINT in e for e in works if e.get("readPoint") == place}
+        kinds = {(PAINT in e, e["type"]) for e in works if e.get("readPoint") == place}
         if not kinds:
             return None
 
         def suspect(e: dict) -> bool | None:
             began, ended = e.get(START, e["eventTime"]), e["eventTime"]
-            if e.get("readPoint", place) != place or (PAINT in e) not in kinds:
+            if e.get("readPoint", place) != place or (PAINT in e, e["type"]) not in kinds:
                 return None
             if not (end is None or began < end) or not (ended > start or began == start):
                 return None
@@ -130,6 +143,8 @@ class Genealogy:
             own = suspect(e)
             if PAINT in e:
                 made = {} if own is None else {unit: own and sure for unit, sure in self.carriers.units(e).items()}
+            elif e["type"] == "AssociationEvent":
+                made = {} if own is None else dict.fromkeys([e["parentID"], *e["childEPCs"]], own)
             else:
                 inputs, outputs = ([*_items(e, side), *_lots(e, side)] for side in ("input", "output"))
                 into = [found[m] for m in inputs if m in found]
@@ -137,6 +152,9 @@ class Genealogy:
                 made = dict.fromkeys(outputs, bool(own) or no_choice and any(into)) if own is not None or into else {}
             for m, sure in made.items():
                 found[m] = found.get(m, False) or sure
+        for part in [m for m in found if m in self.assembly.home]:
+            car = self.assembly.owner(part)
+            found[car] = found.get(car, False) or found[part] and self.assembly.root(part) == car
         return {m: sure for m, sure in found.items() if m.startswith(UNIT)}
 
     def knows(self, material: str) -> bool:
