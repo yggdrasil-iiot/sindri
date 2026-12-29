@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
+from sindri.carriers import PAINT
 from sindri.genealogy import NUMBER
 from sindri.journal import encode, replace_file
 from sindri.plant import millis, stamp
@@ -20,10 +21,13 @@ _SCHEMA = {"occupancy": "urn:forseti:schema:occupancy:1.0.0", "incident": "urn:f
 _LOCATED = "urn:sindri:schema:genealogy:1.2.0"  # only an event that says where it happened needs the newer version
 _ASSEMBLED = "urn:sindri:schema:genealogy:1.3.0"  # and so do parts
 _INSPECTED = "urn:sindri:schema:genealogy:1.4.0"  # and inspection, repair and shipping
+_LAYERED = "urn:sindri:schema:genealogy:1.5.0"  # and a coat that names its layer
 _EVENT = {"permit": "work-permit"}
 
 
 def _schema(kind: str, data: dict) -> str:
+    if kind == "genealogy" and "layer" in data.get(PAINT, {}):
+        return _LAYERED
     if kind == "genealogy" and data.get("bizStep") in ("inspecting", "repairing", "shipping"):
         return _INSPECTED
     if kind == "genealogy" and (data["type"] == "AssociationEvent" or NUMBER in data):

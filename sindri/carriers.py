@@ -63,6 +63,10 @@ class Carriers:
     def coats_of(self, unit: str) -> list[dict]:
         return sorted((e for e in self.coats.values() if e["epcList"] == [unit]), key=lambda e: e["eventTime"])
 
+    def last_coats(self, unit: str) -> dict[str | None, dict]:
+        """Layer -> the last coat of it. The layer is None where the record names none."""
+        return {e[PAINT].get("layer"): e for e in self.coats_of(unit)}
+
     def _checks(self, load: Load) -> list[tuple[str, str | None]]:
         """Time and other body of every reading that bears on the load. The body is None if the reading agrees,
         and empty if it saw the load's body on another skid, which does not tell what was on this one."""

@@ -29,8 +29,8 @@ PART = "urn:sindri:part:"
 INCORRECT_DATA = "urn:epcglobal:cbv:er:incorrect_data"
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 _COMMON = {"commandId", "receivedAt", "op"}
-_OPTIONAL = {"define-product": {"parts", "inspections"}, "create-order": {"operations", "model"}, "transform": {"model", "station", "startedAt"},
-             "paint": {"repaintReason", "station", "startedAt"}}
+_OPTIONAL = {"define-product": {"parts", "inspections", "coats"}, "create-order": {"operations", "model"}, "transform": {"model", "station", "startedAt"},
+             "paint": {"repaintReason", "station", "startedAt", "layer"}}
 _NAME = re.compile(r"[A-Za-z0-9.-]+")
 _UNECE = re.compile(r"[A-Z0-9]{2,3}")
 
@@ -81,7 +81,7 @@ class Plant:
         self._schemas = {
             "occupancy": _schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
             "incident": _schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
-            "genealogy": _schema("genealogy-1.4.0.schema.json")}
+            "genealogy": _schema("genealogy-1.5.0.schema.json")}
         self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
         self._source, = approved.occupancy["sources"]
         self.commands: dict[str, bytes] = {}
@@ -147,7 +147,7 @@ class Plant:
         need(command.keys() == _COMMON | fields | optional, f"{command['op']} takes exactly {sorted(_COMMON | fields)}")
         for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment", "arrivalEventId", "payloadSha256"):
             need(isinstance(command.get(name, ""), str), f"{name} is a text")
-        for name in ("model", "colour", "repaintReason", "partNumber"):
+        for name in ("model", "colour", "repaintReason", "partNumber", "layer"):
             need(name not in command or isinstance(command[name], str) and _NAME.fullmatch(command[name]),
                  f"{name} is letters, digits, dots and hyphens")
         now = millis(command["receivedAt"])
@@ -205,12 +205,12 @@ class Plant:
         return given
 
     def _define_product(self, c: dict, now: int) -> list[dict]:
-        """Which joining process each tool runs for a car model, which parts it gets where, and what is inspected before it
-        leaves. Orders keep the revision they were checked against."""
+        """Which joining process each tool runs for a car model, which parts it gets where, which layers of paint it gets, and
+        what is inspected before it leaves. Orders keep the revision they were checked against."""
         known, operations = self.products.get(c["model"]), self._operations(c["operations"])
-        more = {k: check(c[k]) for k, check in (("parts", self._part_list), ("inspections", self._inspection_list)) if k in c}
+        more = {k: check(c[k]) for k, check in (("parts", self._part_list), ("inspections", self._inspection_list), ("coats", self._coat_list)) if k in c}
         need(known is None or self._by_tool(known["operations"]) != self._by_tool(operations)
-             or any(known.get(k) != more.get(k) for k in ("parts", "inspections")), "the definition changes nothing")
+             or any(known.get(k) != more.get(k) for k in ("parts", "inspections", "coats")), "the definition changes nothing")
         return [{"type": "product", "data": {"model": c["model"], "revision": known["revision"] + 1 if known else 1,
                                              "operations": operations, **more, "at": now}}]
 
@@ -254,6 +254,23 @@ class Plant:
         need(len(set(names)) == len(names), "a characteristic is listed twice")
         return given
 
+    def _coat_list(self, given: object) -> list[dict]:
+        """The layers in the order in which they are applied, where that is done and, if a layer is baked, where and how long."""
+        need(isinstance(given, list) and given, "coats is a list with at least one entry")
+        for entry in given:
+            need(isinstance(entry, dict) and entry.keys() - {"cure"} == {"layer", "stations"}, "a coat takes exactly layer, stations and, if it is baked, cure")
+            name, cure = entry["layer"], entry.get("cure", {"stations": [], "seconds": 1})
+            need(isinstance(name, str) and _NAME.fullmatch(name), "layer is letters, digits, dots and hyphens")
+            need(isinstance(cure, dict) and cure.keys() == {"stations", "seconds"} and type(cure["seconds"]) is int and cure["seconds"] > 0,
+                 "cure takes exactly stations and seconds, a whole number above zero")
+            for stations, known in ((entry["stations"], self.approved.stations), (cure["stations"], self.approved.scanned)):
+                need(isinstance(stations, list) and all(isinstance(s, str) and s in known for s in stations) and (stations or "cure" not in entry),
+                     f"{name} is applied at approved stations and baked where cars are scanned")
+            need(entry["stations"], f"{name} is applied somewhere")
+        names = [entry["layer"] for entry in given]
+        need(len(set(names)) == len(names), "a layer is listed twice")
+        return given
+
     @staticmethod
     def _by_tool(operations: list[dict]) -> dict[str, str]:
         return {o["equipment"]: o["joiningProcessId"] for o in operations}
@@ -273,7 +290,7 @@ class Plant:
             need(self._by_tool(order.get("operations", [])) == self._by_tool(product["operations"]),
                  f"the operations are not those of {c['model']} revision {product['revision']}")
             order |= {"model": c["model"], "productRevision": product["revision"]}
-            order |= {k: product[k] for k in ("parts", "inspections") if k in product}
+            order |= {k: product[k] for k in ("parts", "inspections", "coats") if k in product}
         else:
             need(built is None, f"unit {c['unitId']} is a {built}: its order names the model")
         return [self._order(order, "NotAllowedToStart", now)]
@@ -297,7 +314,10 @@ class Plant:
         return [self._order(order, "Ended", now)]
 
     def _need_good(self, order: dict) -> None:
-        why = self.genealogy.quality.problem(UNIT + order["unitId"], order.get("inspections", []), self.genealogy.assembly)
+        unit = UNIT + order["unitId"]
+        last = max((e["eventTime"] for e in self.genealogy.carriers.last_coats(unit).values()), default="")
+        why = self._paint_problem(unit, order.get("coats", [])) or self.genealogy.quality.problem(
+            unit, order.get("inspections", []), self.genealogy.assembly, last)
         need(why is None, f"unit {order['unitId']} may not leave: {why}")
 
     # -- work permits --------------------------------------------------------------------------------
@@ -364,9 +384,10 @@ class Plant:
         return [self._departure(1, visit["arrival"], at, now)]
 
     def _work_ended(self, arrival: dict) -> int:
-        """When the last part was put on or taken off, or the last inspection or repair was done, during the visit; 0 if none was."""
+        """When the last work was done during the visit: on parts, an inspection, a repair or a coat. 0 if none was."""
         place, unit = {"id": LOCATION + arrival["readPoint"]}, UNIT + arrival["unitId"]
-        done = [e for e, root in self.genealogy.assembly.events if root == unit] + self.genealogy.quality.events.get(unit, [])
+        done = [e for e, root in self.genealogy.assembly.events if root == unit] + self.genealogy.quality.events.get(unit, []) \
+            + [e for e in self.genealogy.carriers.coats_of(unit) if "readPoint" in e]
         return max((millis(e["eventTime"]) for e in done if e["readPoint"] == place and millis(e[START]) >= arrival["eventTime"]), default=0)
 
     def _departure(self, number: int, arrival: dict, at: int, now: int) -> dict:
@@ -492,14 +513,18 @@ class Plant:
             "type": kind, "eventID": f"urn:sindri:event:{self.approved.stream}:{len(self.genealogy.events) + 1:08d}",
             "eventTime": stamp(at), "recordTime": stamp(now), "eventTimeZoneOffset": "+00:00", **fields}}]
 
-    def _place(self, c: dict) -> dict:
-        """Where the work was done and when it began. Both are given or neither: an incident is about a station and a time."""
+    def _place(self, c: dict, unit: str | None = None) -> dict:
+        """Where the work was done and when it began. Both are given or neither: an incident is about a station and a time.
+        unit: a body that may be worked on where cars are scanned, during its visit."""
         need(("station" in c) == ("startedAt" in c), "station and startedAt are given together")
         if "station" not in c:
             return {}
         station, began = c["station"], millis(c["startedAt"])
-        need(station in self.approved.stations - self.approved.scanned, f"{station} is not an approved station for this work")
         need(began < millis(c["happenedAt"]), "the work ended before it began")
+        if unit and station in self.approved.scanned:
+            self._need_there(unit, station, began, millis(c["happenedAt"]))
+        else:
+            need(station in self.approved.stations - self.approved.scanned, f"{station} is not an approved station for this work")
         return {"readPoint": {"id": LOCATION + station}, START: stamp(began)}
 
     def _receive_coils(self, c: dict, now: int) -> list[dict]:
@@ -717,12 +742,43 @@ class Plant:
         load = self._carried(c)
         earlier = self.genealogy.carriers.coats_of(load.unit)
         need(not earlier or earlier[-1]["eventTime"] < at, f"a later coat is recorded for {load.unit}")
-        need(bool(earlier) == ("repaintReason" in c), "a repaint has a reason, a first coat has none")
-        reason = {k: c[k] for k in ("repaintReason",) if k in c}
+        self._layer(c, load.unit, earlier)
+        same = [e for e in earlier if e[PAINT].get("layer") == c.get("layer")]
+        need(bool(same) == ("repaintReason" in c), "a repaint has a reason, a first coat has none")
+        more = {k: c[k] for k in ("repaintReason", "layer") if k in c}
         records = self._material(c, now, "ObjectEvent", action="OBSERVE", bizStep="other", epcList=[load.unit], **{
-            PAINT: {"carrier": load.carrier, "batches": batches, "colour": colours.pop(), "coat": len(earlier) + 1, **reason}}, **self._place(c))
+            PAINT: {"carrier": load.carrier, "batches": batches, "colour": colours.pop(), "coat": len(same) + 1, **more}}, **self._place(c, load.unit if "layer" in c else None))
         self._well_formed(records[0]["data"])
         return records
+
+    def _layer(self, c: dict, unit: str, earlier: list[dict]) -> None:
+        """A model that lists its layers gets no other, each where it is applied and none before the ones below it."""
+        order = self._need_not_ended(unit)
+        wanted = (order or self.products.get(self.genealogy.models.get(unit, ""), {})).get("coats", [])
+        if not wanted:
+            return
+        entry = next((w for w in wanted if w["layer"] == c.get("layer")), None)
+        need(entry, f"the definition has no layer {c.get('layer')}")
+        need(c.get("station") in entry["stations"], f"{entry['layer']} is not applied at {c.get('station')}")
+        there = {e[PAINT].get("layer") for e in earlier}
+        below = next((w["layer"] for w in wanted[:wanted.index(entry)] if w["layer"] not in there), None)
+        need(below is None, f"{entry['layer']} goes over {below}, which {unit} does not have")
+
+    def _paint_problem(self, unit: str, wanted: list[dict]) -> str | None:
+        """Why the paint is not finished, or None. A layer is applied again after the one below it, and baked after its own last coat."""
+        coats, below = self.genealogy.carriers.last_coats(unit), None
+        for w in wanted:
+            coat = coats.get(w["layer"])
+            if coat is None:
+                return f"{w['layer']} was not applied"
+            if below and coat["eventTime"] < below["eventTime"]:
+                return f"{w['layer']} was not applied after the last coat of {below[PAINT]['layer']}"
+            if "cure" in w and not any(
+                    v["arrival"]["unitId"] == unit.removeprefix(UNIT) and v["arrival"]["readPoint"] in w["cure"]["stations"] and v["departure"]
+                    and v["departure"]["eventTime"] - max(v["arrival"]["eventTime"], millis(coat["eventTime"])) >= w["cure"]["seconds"] * 1000 for v in self.visits):
+                return f"{w['layer']} was not baked for {w['cure']['seconds']} s after its last coat"
+            below = coat
+        return None
 
     def _read_identity(self, c: dict, now: int) -> list[dict]:
         """Somebody else's reading of a skid and the body on it. It never changes what we recorded, only how sure we are of it."""
@@ -791,14 +847,15 @@ class Plant:
             need(all(a.off and a.off["eventTime"] <= b.start for a, b in zip(stays, stays[1:], strict=False)), f"{unit} would be on two skids")
         for e in carried:
             need(not trial.contradicted(trial.load_at(at, carrier=e["carrier"])), f"a reading contradicts {e['unit']} on {e['carrier']}")
-        count = dict.fromkeys(moved, 0)
+        count: dict[tuple[str, str | None], int] = {}
         for coat in sorted(trial.coats.values(), key=lambda e: e["eventTime"]):
             unit = trial.load_at(coat["eventTime"], carrier=coat[PAINT]["carrier"]).unit
             if unit not in moved:
                 continue
-            count[unit] += 1
-            if coat["epcList"] != [unit] or coat[PAINT]["coat"] != count[unit]:
+            layer = unit, coat[PAINT].get("layer")
+            count[layer] = count.get(layer, 0) + 1
+            if coat["epcList"] != [unit] or coat[PAINT]["coat"] != count[layer]:
                 wrong.append((coat, add(coat["eventTime"], kind="ObjectEvent", action="OBSERVE", bizStep="other", epcList=[unit],
-                                        **{PAINT: {**coat[PAINT], "coat": count[unit]}}, **{k: coat[k] for k in ("readPoint", START) if k in coat})))
+                                        **{PAINT: {**coat[PAINT], "coat": count[layer]}}, **{k: coat[k] for k in ("readPoint", START) if k in coat})))
         declared = [self._wrong(event, now, right) for event, right in sorted(wrong, key=lambda w: w[0]["action"], reverse=True)]
         return [{"type": "genealogy", "data": event} for event in [*declared, *new]]
