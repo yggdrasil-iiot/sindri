@@ -20,6 +20,7 @@ from jsonschema import Draft202012Validator
 from sindri.approved import Approved, ApprovalError
 from sindri.carriers import IDENTITY, PAINT, Carriers
 from sindri.changes import Changes
+from sindri.checks import CHECK, COUNTER, WITHDRAWN
 from sindri.genealogy import LOCATION, NUMBER, START, UNIT, Genealogy
 from sindri.journal import encode
 from sindri.quality import CHARACTERISTIC, CONFORMS, REPAIRED
@@ -27,6 +28,7 @@ from sindri.quality import CHARACTERISTIC, CONFORMS, REPAIRED
 ARRIVING = "urn:epcglobal:cbv:bizstep:arriving"
 DEPARTING = "urn:epcglobal:cbv:bizstep:departing"
 PART = "urn:sindri:part:"
+ASSET = "urn:sindri:asset:"
 INCORRECT_DATA = "urn:epcglobal:cbv:er:incorrect_data"
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 _COMMON = {"commandId", "receivedAt", "op"}
@@ -82,8 +84,9 @@ class Plant:
         self._schemas = {
             "occupancy": _schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
             "incident": _schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
-            "genealogy": _schema("genealogy-1.6.0.schema.json"),
-            "change": _schema("change-1.0.0.schema.json")}
+            "genealogy": _schema("genealogy-1.7.0.schema.json"),
+            "change": _schema("change-1.0.0.schema.json"),
+            "incident-check": _schema("incident-check-1.0.0.schema.json")}
         self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
         self._source, = approved.occupancy["sources"]
         self.commands: dict[str, bytes] = {}
@@ -130,6 +133,9 @@ class Plant:
             "clear-unit": (self._clear_unit, {"incidentId", "unitId", "evidenceRef"}),
             "inspect": (self._inspect, {"happenedAt", "startedAt", "station", "unitId", "results"}),
             "rework": (self._rework, {"happenedAt", "startedAt", "station", "unitId", "characteristics"}),
+            "check-tool": (self._check_tool, {"happenedAt", "startedAt", "equipment", "asset", "gauge", "procedure", "results", "counter"}),
+            "withdraw-check": (self._withdraw_check, {"eventId", "withdrawnBy", "why"}),
+            "link-check": (self._link_check, {"source", "incidentId", "revision", "failedCheck", "linkedBy", "why"}),
             "ship": (self._ship, {"happenedAt", "unitId"}),
             "receive-coils": (self._receive_coils, {"happenedAt", "epcList"}),
             "transform": (self._transform, {"happenedAt", "inputEPCList", "inputQuantityList", "outputEPCList",
@@ -194,6 +200,8 @@ class Plant:
                     self.genealogy.apply(data)
                 case "change":
                     self.changes.apply(data)
+                case "incident-check":
+                    self.genealogy.checks.links[data["source"], data["incidentId"]] = data
 
     # -- work orders ---------------------------------------------------------------------------------
     # State names from OPC UA Job Control (OPC 10031-4).
@@ -488,11 +496,15 @@ class Plant:
         need(start <= now and (end is None or start < end <= now), "the suspect interval is empty or in the future")
         return {"suspectFrom": start, "suspectTo": end, "status": "open" if end is None else "closed"}
 
+    def _station_of(self, equipment: str) -> str:
+        need(equipment in self.approved.equipment, f"{equipment} is not in the approved hierarchy")
+        station = next((s for s in self.approved.stations if (equipment + ":").startswith(s + ":")), None)
+        need(station, f"{equipment} is not in a station")
+        return station
+
     def _report(self, c: dict, now: int) -> list[dict]:
         need(c["incidentId"] not in self.incidents, f"incident {c['incidentId']} exists")
-        need(c["equipment"] in self.approved.equipment, f"{c['equipment']} is not in the approved hierarchy")
-        station = next((s for s in self.approved.stations if (c["equipment"] + ":").startswith(s + ":")), None)
-        need(station, f"{c['equipment']} is not in a station")
+        station = self._station_of(c["equipment"])
         need(c["kind"] in self.approved.incident["kinds"], f"kind {c['kind']!r} is not approved for this line")
         detected = millis(c["detectedAt"])
         need(detected <= now, "detected after it was received")
@@ -742,6 +754,74 @@ class Plant:
         need(len({r["type"] for r in reports}) == len(reports), "a characteristic has two results")
         good = all(r[CONFORMS] for r in reports)
         return self._on_car(c, now, "inspecting", disposition="conformant" if good else "non_conformant", sensorElementList=[{"sensorReport": reports}])
+
+    # -- checks of tools ------------------------------------------------------------------------------
+    # EPCIS and CBV as for a car: inspecting, conformant or non_conformant. What is inspected is the tool, by its asset number.
+
+    def _check_tool(self, c: dict, now: int) -> list[dict]:
+        """A check of a tool, good or not, with what the tool had counted. A count that could not be read is null: the check counts anyway."""
+        station, began = self._station_of(c["equipment"]), millis(c["startedAt"])
+        need(began < millis(c["happenedAt"]), "the check ended before it began")
+        for name in ("asset", "gauge", "procedure"):
+            need(isinstance(c[name], str) and _NAME.fullmatch(c[name]), f"{name} is letters, digits, dots and hyphens")
+        need(isinstance(c["results"], list) and c["results"], "results is a list with at least one entry")
+        reports = [self._tool_result(r) for r in c["results"]]
+        need(len({r["type"] for r in reports}) == len(reports), "a characteristic has two results")
+        counted, more = c["counter"], {}
+        if counted is not None:
+            need(isinstance(counted, dict) and counted.keys() - {"resultId"} == {"operationCycles", "readAt", "quality", "source"},
+                 "counter takes exactly operationCycles, readAt, quality, source and, if there is one, resultId, or is null")
+            need(type(counted["operationCycles"]) is int and counted["operationCycles"] >= 0, "operationCycles is a whole number")
+            need(millis(counted["readAt"]) <= now, "the count was read after it was received")
+            more[COUNTER] = counted
+        return self._material(c, now, "ObjectEvent", action="OBSERVE", bizStep="inspecting", epcList=[ASSET + c["asset"]],
+                              disposition="conformant" if all(r[CONFORMS] for r in reports) else "non_conformant", readPoint={"id": LOCATION + station},
+                              sensorElementList=[{"sensorReport": reports}], **{START: stamp(began), CHECK: {k: c[k] for k in ("equipment", "gauge", "procedure")}}, **more)
+
+    @staticmethod
+    def _tool_result(r: object) -> dict:
+        """A value within its limits is good. Those are of the procedure, which this system does not hold, so they are recorded with the value."""
+        need(isinstance(r, dict) and isinstance(r.get("characteristic"), str) and _NAME.fullmatch(r["characteristic"]), "characteristic is letters, digits, dots and hyphens")
+        report = {"type": CHARACTERISTIC + r["characteristic"]}
+        if "passed" in r:
+            need(r.keys() == {"characteristic", "passed"} and isinstance(r["passed"], bool), "a result takes characteristic and passed, or value, uom and min, max or both")
+            return {**report, "booleanValue": r["passed"], CONFORMS: r["passed"]}
+        limits = {k: r[k] for k in ("min", "max") if k in r}
+        need(limits and r.keys() - limits.keys() == {"characteristic", "value", "uom"}, "a result takes characteristic and passed, or value, uom and min, max or both")
+        need(all(map(_number, (r["value"], *limits.values()))) and list(limits.values()) == sorted(limits.values()), "value and limits are numbers")
+        need(isinstance(r["uom"], str) and _UNECE.fullmatch(r["uom"]), "uom is a UN/CEFACT code")
+        good = limits.get("min", r["value"]) <= r["value"] <= limits.get("max", r["value"])
+        return {**report, "value": r["value"], "uom": r["uom"], "sindri:limits": limits, CONFORMS: good}
+
+    def _withdraw_check(self, c: dict, now: int) -> list[dict]:
+        """EPCIS: the check is declared an error. So is a good one whose gauge turns out to be off."""
+        event = self.genealogy.checks.events.get(c["eventId"])
+        need(event, f"{c['eventId']} is not a valid check")
+        need(all(isinstance(c[k], str) and c[k] for k in ("withdrawnBy", "why")), "withdrawnBy and why are texts")
+        return [{"type": "genealogy", "data": {**self._wrong(event, now), WITHDRAWN: {"by": c["withdrawnBy"], "why": c["why"]}}}]
+
+    def _link_check(self, c: dict, now: int) -> list[dict]:
+        """Which failed check an incident is about. The good one before it is not given but found, so nobody picks a better one."""
+        checks, known = self.genealogy.checks, self.incidents.get(c["incidentId"])
+        need(all(isinstance(c[k], str) and c[k] for k in ("source", "failedCheck", "linkedBy", "why")), "source, failedCheck, linkedBy and why are texts")
+        need(known and known[-1]["source"] == c["source"], f"no incident {c['incidentId']} of {c['source']}")
+        i = known[-1]
+        need(i["status"] != "withdrawn", f"incident {c['incidentId']} is withdrawn")
+        need(i["kind"] == "tool-check-failed", f"incident {c['incidentId']} is not about a tool check")
+        need(type(c["revision"]) is int and c["revision"] == i["revision"], f"incident {c['incidentId']} is at revision {i['revision']}")
+        failed = checks.events.get(c["failedCheck"])
+        need(failed, f"{c['failedCheck']} is not a valid check")
+        need(failed["disposition"] == "non_conformant", f"{c['failedCheck']} did not fail")
+        need(failed[CHECK]["equipment"] == i["equipmentRef"], f"{c['failedCheck']} is about {failed[CHECK]['equipment']}")
+        last, passed = checks.links.get((c["source"], c["incidentId"])), checks.passed_before(failed)
+        need(last is None or last["failedCheck"] != c["failedCheck"] or checks.stale(last, i), "that check is linked already")
+        return [{"type": "incident-check", "data": {k: c[k] for k in ("source", "incidentId", "revision", "failedCheck")}
+                 | {"passedCheck": passed and passed["eventID"], "linkedBy": c["linkedBy"], "why": c["why"], "at": now}}]
+
+    def between_checks(self, incident_id: str) -> dict:
+        need(incident_id in self.incidents, f"no incident {incident_id}")
+        i = self.incidents[incident_id][-1]
+        return {"revision": i["revision"], **self.genealogy.checks.between(i, stamp)}
 
     def _rework(self, c: dict, now: int) -> list[dict]:
         self._running(c["unitId"])
