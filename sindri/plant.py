@@ -211,6 +211,10 @@ class Plant:
         more = {k: check(c[k]) for k, check in (("parts", self._part_list), ("inspections", self._inspection_list), ("coats", self._coat_list)) if k in c}
         need(known is None or self._by_tool(known["operations"]) != self._by_tool(operations)
              or any(known.get(k) != more.get(k) for k in ("parts", "inspections", "coats")), "the definition changes nothing")
+        listed = {"parts": {p["partNumber"] for p in more.get("parts", [])}, "coats": {w["layer"] for w in more.get("coats", [])}}
+        for entry in more.get("inspections", []):
+            for kind, names in entry.get("doubtedBy", {}).items():
+                need(listed[kind].issuperset(names), f"what makes {entry['characteristic']} doubtful is among the {kind} of the definition")
         return [{"type": "product", "data": {"model": c["model"], "revision": known["revision"] + 1 if known else 1,
                                              "operations": operations, **more, "at": now}}]
 
@@ -239,17 +243,22 @@ class Plant:
         return given
 
     def _inspection_list(self, given: object) -> list[dict]:
-        """What is inspected and where. A measured characteristic has a unit, as EPCIS asks a UN/CEFACT code, and at least one limit."""
+        """What is inspected and where. A measured characteristic has a unit, as EPCIS asks a UN/CEFACT code, and at least one limit.
+        doubtedBy names the parts and layers whose later work asks for another inspection. Without it any later work does."""
         need(isinstance(given, list) and given, "inspections is a list with at least one entry")
         for entry in given:
-            need(isinstance(entry, dict) and entry.keys() - {"min", "max", "uom"} == {"characteristic", "stations"},
-                 "an inspection takes exactly characteristic, stations and, if it is measured, uom with min, max or both")
+            need(isinstance(entry, dict) and entry.keys() - {"min", "max", "uom", "doubtedBy"} == {"characteristic", "stations"},
+                 "an inspection takes exactly characteristic, stations, doubtedBy if not all later work bears on it and, if it is measured, uom with min, max or both")
             name, stations, limits = entry["characteristic"], entry["stations"], [entry[k] for k in ("min", "max") if k in entry]
             need(isinstance(name, str) and _NAME.fullmatch(name), "characteristic is letters, digits, dots and hyphens")
             need(isinstance(stations, list) and stations and all(isinstance(s, str) and s in self.approved.scanned for s in stations),
                  f"{name} is inspected at approved stations where cars are scanned")
             need(("uom" in entry) == bool(limits) and all(map(_number, limits)) and limits == sorted(limits), f"the limits of {name} are numbers with a unit")
             need(not limits or isinstance(entry["uom"], str) and _UNECE.fullmatch(entry["uom"]), "uom is a UN/CEFACT code")
+            bears = entry.get("doubtedBy", {"parts": [], "coats": []})
+            need(isinstance(bears, dict) and bears.keys() == {"parts", "coats"} and all(
+                isinstance(names, list) and all(isinstance(n, str) for n in names) and len(set(names)) == len(names) for names in bears.values()),
+                f"what makes {name} doubtful is given as parts and coats, two lists of different names")
         names = [entry["characteristic"] for entry in given]
         need(len(set(names)) == len(names), "a characteristic is listed twice")
         return given
@@ -315,7 +324,7 @@ class Plant:
 
     def _need_good(self, order: dict) -> None:
         unit = UNIT + order["unitId"]
-        last = max((e["eventTime"] for e in self.genealogy.carriers.last_coats(unit).values()), default="")
+        last = {layer: e["eventTime"] for layer, e in self.genealogy.carriers.last_coats(unit).items()}
         why = self._paint_problem(unit, order.get("coats", [])) or self.genealogy.quality.problem(
             unit, order.get("inspections", []), self.genealogy.assembly, last)
         need(why is None, f"unit {order['unitId']} may not leave: {why}")

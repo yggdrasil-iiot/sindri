@@ -28,9 +28,9 @@ def shop():
 
 
 class Line(test_quality.Line):
-    def __init__(self, cars=1, coats=COATS):
+    def __init__(self, cars=1, coats=COATS, film=FILM):
         self.plant, self.entries, self.now = Plant(shop()), [], 0
-        self.give("define-product", model="sedan", operations=OPERATIONS, inspections=[FILM], coats=coats)
+        self.give("define-product", model="sedan", operations=OPERATIONS, inspections=[film], coats=coats)
         self.give("receive-coils", happenedAt=at(0), epcList=["urn:sindri:coil:C1"])
         for batch, colour in (("ED1", "grey"), ("R1", "red"), ("R2", "red"), ("K1", "clear"), ("K2", "clear")):
             self.give("receive-paint", happenedAt=at(0), batch=PAINT + batch, colour=colour)
@@ -169,6 +169,14 @@ def test_a_repaint_needs_the_layers_above_it_again():
     line.film(700, 112)
     line.end()
     assert [(c["layer"], c["coat"]) for c in _trace(line.plant, UNIT + unit(1))["coats"]] == [("e-coat", 1), ("base", 1), ("clear", 1), ("base", 2), ("clear", 2)]
+
+
+@pytest.mark.parametrize("layers, doubtful", [(["clear"], True), (["e-coat", "base"], False), ([], False), (None, True)])
+def test_only_the_layers_that_bear_on_a_characteristic_make_it_doubtful(layers, doubtful):
+    line = Line(film={**FILM, **({} if layers is None else {"doubtedBy": {"parts": [], "coats": layers}})}).painted()
+    line.coat("clear", CLEAR, 500, "K2", repaintReason="runs")
+    line.stay(BAKE, 530, 90)
+    line.stuck("film-build was not inspected after the last coat") if doubtful else line.end()
 
 
 def test_a_second_coat_of_a_layer_has_a_reason():
