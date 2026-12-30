@@ -149,6 +149,35 @@ def test_a_part_changed_after_the_inspections_makes_them_doubtful():
     line.leave()
 
 
+@pytest.mark.parametrize("last, names, doubtful", [("mat", ["mat"], True), ("mat", ["seat", "cover"], False), ("mat", [], False),
+                                                  ("cover", ["cover"], True), ("cover", ["seat"], True), ("cover", ["mat"], False)])
+def test_only_the_parts_that_bear_on_a_characteristic_make_it_doubtful(last, names, doubtful):
+    """The cover goes into the seat, so putting it on is also work on the seat. One of the two parts is put on after the inspection."""
+    parts = [*SEATS, {"partNumber": "cover", "quantity": 1, "stations": [REWORK], "into": "seat"}, {"partNumber": "mat", "quantity": 1, "stations": [REWORK]}]
+    line = Line()
+    line.give("define-product", model="van", operations=OPERATIONS, parts=parts, inspections=[{**TOE, "doubtedBy": {"parts": names, "coats": []}}])
+    for number in ("cover", "mat"):
+        line.give("receive-parts", happenedAt=at(0), epcList=[SEAT + number], partNumber=number)
+    line.give("transform", happenedAt=at(35), startedAt=at(30), station=WELD, model="van", inputEPCList=["urn:sindri:coil:C1"], inputQuantityList=[],
+              outputEPCList=[UNIT + unit(2)], outputQuantityList=[])
+    line.give("create-order", orderId="WO-2", unitId=unit(2), model="van", operations=OPERATIONS)
+    line.give("release-order", orderId="WO-2")
+    line.built(2)
+
+    def put_on(number, start):
+        line.scan("arrive", REWORK, start, 2)
+        line.give("install", happenedAt=at(start + 15), startedAt=at(start + 5), station=REWORK, parent=SEAT + "S2" if number == "cover" else UNIT + unit(2), parts=[SEAT + number])
+        line.scan("depart", REWORK, start + 20, 2)
+
+    put_on("mat" if last == "cover" else "cover", 200)
+    line.visit(ALIGN, 230, 2, front_toe=0.1)
+    put_on(last, 260)
+    if doubtful:
+        line.refused("front-toe was not inspected after the last work on its parts", "end-order", orderId="WO-2")
+    else:
+        line.leave(2)
+
+
 def test_the_limits_are_those_of_the_order():
     line = Line(cars=2)
     line.give("define-product", model="sedan", operations=OPERATIONS, parts=SEATS, inspections=[{**TOE, "max": 0.5}, LEAK])
@@ -230,7 +259,10 @@ def test_a_held_car_leaves_once_somebody_cleared_it():
     ("letters, digits", [{**LEAK, "characteristic": "a b"}]), ("where cars are scanned", [{**LEAK, "stations": [WELD]}]),
     ("where cars are scanned", [{**LEAK, "stations": []}]), ("numbers with a unit", [{**LEAK, "min": 1}]), ("numbers with a unit", [{**LEAK, "uom": "DD"}]),
     ("numbers with a unit", [{**TOE, "min": 1}]), ("numbers with a unit", [{**TOE, "max": True}]), ("UN/CEFACT", [{**TOE, "uom": "deg"}]),
-    ("listed twice", [LEAK, LEAK])])
+    ("listed twice", [LEAK, LEAK]), ("parts and coats", [{**LEAK, "doubtedBy": {"parts": []}}]), ("parts and coats", [{**LEAK, "doubtedBy": None}]),
+    ("parts and coats", [{**LEAK, "doubtedBy": {"parts": "seat", "coats": []}}]), ("parts and coats", [{**LEAK, "doubtedBy": {"parts": [["seat"]], "coats": []}}]),
+    ("parts and coats", [{**LEAK, "doubtedBy": {"parts": [], "coats": ["base", "base"]}}]),
+    ("among the parts", [{**LEAK, "doubtedBy": {"parts": ["seat"], "coats": []}}]), ("among the coats", [{**LEAK, "doubtedBy": {"parts": [], "coats": ["base"]}}])])
 def test_a_wrong_definition(why, inspections):
     line = Line()
     line.refused(why, "define-product", model="van", operations=OPERATIONS, inspections=inspections)
