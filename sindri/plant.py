@@ -19,6 +19,7 @@ from jsonschema import Draft202012Validator
 
 from sindri.approved import Approved, ApprovalError
 from sindri.carriers import IDENTITY, PAINT, Carriers
+from sindri.changes import Changes
 from sindri.genealogy import LOCATION, NUMBER, START, UNIT, Genealogy
 from sindri.journal import encode
 from sindri.quality import CHARACTERISTIC, CONFORMS, REPAIRED
@@ -29,7 +30,7 @@ PART = "urn:sindri:part:"
 INCORRECT_DATA = "urn:epcglobal:cbv:er:incorrect_data"
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 _COMMON = {"commandId", "receivedAt", "op"}
-_OPTIONAL = {"define-product": {"parts", "inspections", "coats"}, "create-order": {"operations", "model"}, "transform": {"model", "partNumber", "station", "startedAt"},
+_OPTIONAL = {"define-product": {"parts", "inspections", "coats", "changeId"}, "create-order": {"operations", "model"}, "transform": {"model", "partNumber", "station", "startedAt"},
              "paint": {"repaintReason", "station", "startedAt", "layer"}}
 _NAME = re.compile(r"[A-Za-z0-9.-]+")
 _UNECE = re.compile(r"[A-Z0-9]{2,3}")
@@ -81,7 +82,8 @@ class Plant:
         self._schemas = {
             "occupancy": _schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
             "incident": _schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
-            "genealogy": _schema("genealogy-1.6.0.schema.json")}
+            "genealogy": _schema("genealogy-1.6.0.schema.json"),
+            "change": _schema("change-1.0.0.schema.json")}
         self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
         self._source, = approved.occupancy["sources"]
         self.commands: dict[str, bytes] = {}
@@ -97,6 +99,7 @@ class Plant:
         self.attested: dict[tuple[str, str], dict] = {}  # the same key -> the one command co-signed for that permit
         self.cleared: dict[tuple[str, int], set[str]] = {}  # (incident, its revision) -> units somebody checked and cleared
         self.genealogy = Genealogy()
+        self.changes = Changes()
 
     # -- commands ------------------------------------------------------------------------------------
 
@@ -141,11 +144,16 @@ class Plant:
             "read-identity": (self._read_identity, {"happenedAt", "carrier", "unit", "readingRef"}),
             "withdraw-reading": (self._withdraw_reading, {"eventId"}),
             "correct-carriers": (self._correct_carriers, {"happenedAt", "carried"}),
+            "open-change": (self._open_change, {"changeId", "equipment", "question", "openedBy", "evidenceRef"}),
+            "propose-option": (self._propose_option, {"changeId", "option", "proposedBy", "summary", "why", "expected", "target"}),
+            "decide-change": (self._decide_change, {"changeId", "adopted", "decidedBy", "why", "notAdopted", "noOtherOption", "check"}),
+            "report-change": (self._report_change, {"changeId", "equipment", "reportedBy", "why", "evidenceRef", "observed"}),
+            "link-incident": (self._link_incident, {"changeId", "source", "incidentId", "linkedBy", "why"}),
         }.get(command["op"], (None, None))
         need(handler, f"unknown op {command['op']!r}")
         optional = _OPTIONAL.get(command["op"], set()) & command.keys()
         need(command.keys() == _COMMON | fields | optional, f"{command['op']} takes exactly {sorted(_COMMON | fields)}")
-        for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment", "arrivalEventId", "payloadSha256"):
+        for name in ("orderId", "unitId", "station", "eventId", "incidentId", "equipment", "arrivalEventId", "payloadSha256", "changeId"):
             need(isinstance(command.get(name, ""), str), f"{name} is a text")
         for name in ("model", "colour", "repaintReason", "partNumber", "layer"):
             need(name not in command or isinstance(command[name], str) and _NAME.fullmatch(command[name]),
@@ -167,6 +175,8 @@ class Plant:
             match record["type"]:
                 case "product":
                     self.products[data["model"]] = data
+                    if "changeId" in data:
+                        self.changes.used(data["changeId"])
                 case "order":
                     self.orders[data["orderId"]] = data
                     self.order_of[data["unitId"]] = data["orderId"]
@@ -182,6 +192,8 @@ class Plant:
                     self.cleared.setdefault((data["incidentId"], data["revision"]), set()).add(data["unitId"])
                 case "genealogy":
                     self.genealogy.apply(data)
+                case "change":
+                    self.changes.apply(data)
 
     # -- work orders ---------------------------------------------------------------------------------
     # State names from OPC UA Job Control (OPC 10031-4).
@@ -215,8 +227,39 @@ class Plant:
         for entry in more.get("inspections", []):
             for kind, names in entry.get("doubtedBy", {}).items():
                 need(listed[kind].issuperset(names), f"what makes {entry['characteristic']} doubtful is among the {kind} of the definition")
+        if "changeId" in c:
+            tool, target = self.changes.adopted(c["changeId"], need)
+            need(known and target["model"] == c["model"], f"change {c['changeId']} is about {target['model']}")
+            before = self._by_tool(known["operations"])
+            need(before.get(tool) == target["from"], f"{c['model']} no longer has {target['from']} at {tool}, which was to be changed")
+            need(self._by_tool(operations) == before | {tool: target["joiningProcessId"]} and all(known.get(k) == more.get(k) for k in ("parts", "inspections", "coats")),
+                 f"change {c['changeId']} was adopted for {target['joiningProcessId']} at {tool} and nothing else")
+            more["changeId"] = c["changeId"]
         return [{"type": "product", "data": {"model": c["model"], "revision": known["revision"] + 1 if known else 1,
                                              "operations": operations, **more, "at": now}}]
+
+    # -- why the line is changed -----------------------------------------------------------------------
+
+    def _tool(self, tool: str) -> None:
+        need(tool in self.approved.equipment, f"{tool} is not in the approved hierarchy")
+
+    def _open_change(self, c: dict, now: int) -> list[dict]:
+        self._tool(c["equipment"])
+        return [{"type": "change", "data": self.changes.open(c, now, need)}]
+
+    def _propose_option(self, c: dict, now: int) -> list[dict]:
+        present = lambda model, tool: self._by_tool(self.products.get(model, {"operations": []})["operations"]).get(tool)
+        return [{"type": "change", "data": self.changes.propose(c, now, need, present)}]
+
+    def _decide_change(self, c: dict, now: int) -> list[dict]:
+        return [{"type": "change", "data": self.changes.decide(c, now, need)}]
+
+    def _report_change(self, c: dict, now: int) -> list[dict]:
+        self._tool(c["equipment"])
+        return [{"type": "change", "data": self.changes.report(c, now, need, millis)}]
+
+    def _link_incident(self, c: dict, now: int) -> list[dict]:
+        return [{"type": "change", "data": self.changes.link_incident(c, now, need)}]
 
     def _part_list(self, given: object) -> list[dict]:
         """Part numbers with their count, the stations that put them on and, for a part of a part, what it goes into."""

@@ -15,9 +15,11 @@ from sindri.journal import encode, replace_file
 from sindri.plant import millis, stamp
 
 FILES = {"occupancy": "occupancy.jsonl", "incident": "incidents.jsonl", "genealogy": "genealogy.jsonl",
-         "permit": "permits.jsonl"}
+         "permit": "permits.jsonl", "change": "changes.jsonl", "product": "products.jsonl", "order": "orders.jsonl", "attestation": "attestations.jsonl"}
+# What leads from a change to the commands made for it. These files exist once a change is recorded.
+_OF_CHANGES = ("change", "product", "order", "attestation")
 _SCHEMA = {"occupancy": "urn:forseti:schema:occupancy:1.0.0", "incident": "urn:forseti:schema:incident:1.0.0",
-           "genealogy": "urn:sindri:schema:genealogy:1.1.0", "permit": "urn:bifrost:schema:work-permit:1.0.0"}
+           "genealogy": "urn:sindri:schema:genealogy:1.1.0", "permit": "urn:bifrost:schema:work-permit:1.0.0", "change": "urn:sindri:schema:change:1.0.0"}
 _LOCATED = "urn:sindri:schema:genealogy:1.2.0"  # only an event that says where it happened needs the newer version
 _ASSEMBLED = "urn:sindri:schema:genealogy:1.3.0"  # and so do parts
 _INSPECTED = "urn:sindri:schema:genealogy:1.4.0"  # and inspection, repair and shipping
@@ -39,8 +41,10 @@ def _schema(kind: str, data: dict) -> str:
 
 
 def _time(kind: str, data: dict, known: str) -> str:
-    if kind == "permit":
+    if kind in ("permit", "attestation"):
         return known
+    if kind in _OF_CHANGES:
+        return stamp(data["at"])
     return data["eventTime"] if kind == "genealogy" else stamp(data["revisionEventTime" if kind == "incident" else "eventTime"])
 
 
@@ -54,14 +58,17 @@ def events(entries: list[dict], stream: str) -> Iterator[tuple[str, bytes]]:
             known = stamp(millis(entry["command"]["receivedAt"]))
             yield kind, encode({
                 "specversion": "1.0", "id": f"{number:08d}-{part}", "source": f"urn:sindri:{stream}", "type": f"sindri.{_EVENT.get(kind, kind)}.recorded",
-                "time": _time(kind, data, known), "knownat": known, "dataschema": _schema(kind, data),
+                "time": _time(kind, data, known), "knownat": known, **({"dataschema": _schema(kind, data)} if kind in _SCHEMA else {}),
                 "datacontenttype": "application/json", "data": data})
 
 
 def export(entries: list[dict], stream: str, folder: Path) -> dict[str, int]:
-    lines: dict[str, list[bytes]] = {kind: [] for kind in FILES if kind != "permit"}  # that file exists once a permit does
+    lines: dict[str, list[bytes]] = {kind: [] for kind in FILES if kind != "permit" and kind not in _OF_CHANGES}  # a file of permits exists once a permit does
     for kind, event in events(entries, stream):
         lines.setdefault(kind, []).append(event + b"\n")
+    if "change" not in lines:
+        for kind in _OF_CHANGES:
+            lines.pop(kind, None)
     folder.mkdir(parents=True, exist_ok=True)
     for kind in lines:
         replace_file(folder / FILES[kind], b"".join(lines[kind]))

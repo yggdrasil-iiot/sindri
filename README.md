@@ -166,6 +166,24 @@ python -m sindri --data paint $RELEASE trace urn:sindri:paint:R2
 - `1`: 명령 거부
 - `2`: 승인 파일이나 기록 파일에 문제가 있음
 
+## 변경 기록
+
+설비를 왜 바꾸는지, 어떤 안을 검토했는지, 무엇을 골랐는지를 다음 다섯 명령으로 기록합니다. 형식은 `sindri/schemas/change-1.0.0.schema.json`입니다.
+
+| 명령 | 용도 |
+| --- | --- |
+| `open-change` | 물음과 설비를 적어 변경 기록을 시작합니다. |
+| `propose-option` | 안 하나를 제안합니다. |
+| `decide-change` | 변경에 대한 결정을 기록합니다. |
+| `report-change` | 설비에서 발견한 변경을 보고합니다. |
+| `link-incident` | 품질 사건을 연결합니다. |
+
+안마다 제안자, 요약, 이유, 기대 효과(`measure`와 `up`, `down`, `same` 중 하나인 `direction`), 대상(`model`과 `joiningProcessId`)을 적습니다. 체결 프로세스를 바꾸지 않는 안은 대상이 `null`입니다. 결정에는 채택한 안, 결정한 역할, 이유, 채택하지 않은 안마다의 이유(`notAdopted`), 효과를 확인할 방법(`check`의 `compare`, `records`, `passes`, `refuseIf`)을 적고, 안이 하나뿐이면 다른 안이 없었던 이유(`noOtherOption`)를 적습니다. 아무 안도 채택하지 않을 수 있으며, 안을 낸 역할은 그 안을 채택할 수 없고 결정 뒤에는 안을 더하거나 고칠 수 없습니다.
+
+`define-product`에 `changeId`를 넣으면 채택된 안대로만 정의를 개정합니다. 대상 차종과 공구, 체결 프로세스가 다르거나 다른 것이 함께 바뀌거나 제안 뒤에 정의가 이미 바뀌었으면 거부하며, 변경 하나로 정의를 한 번만 개정합니다. 작업지시는 개정 번호를 가지고 작업 허가와 공동 서명은 작업지시를 따르므로, 명령을 손으로 변경에 연결하지 않습니다.
+
+`report-change`는 태그 이력에서 관측된 변경(`tag`, `from`, `to`, `after`, `until`)에 번호를 붙입니다. 관측된 변경 하나에 번호는 하나입니다. 이유를 모르면 `null`로 두고, 기대 효과를 적을 수 없으며 채택된 변경이 되지 않습니다. 변경이 기록되면 `export`가 `changes.jsonl`, `products.jsonl`, `orders.jsonl`, `attestations.jsonl`을 추가로 쓰며, 변경이 없으면 내보내는 파일은 전과 같습니다.
+
 ## 내보내는 파일
 
 `occupancy.jsonl`(점유), `incidents.jsonl`(품질 사건), `genealogy.jsonl`(계보), `permits.jsonl`(작업 허가)을 내보냅니다. 한 줄이 CloudEvents 1.0 사건 하나입니다. `time`은 일어난 시각, 확장 속성 `knownat`은 Sindri가 접수한 시각입니다.
