@@ -119,6 +119,18 @@ python -m sindri --data data $RELEASE attest proposal.json --as sindri --key sin
 
 이 기록은 EPCIS 2.0 `ObjectEvent`이며 업무 단계는 CBV의 `inspecting`, `repairing`, `shipping`입니다. 측정값은 `sensorElementList`에 담고, 형식은 `sindri/schemas/genealogy-1.4.0.schema.json`입니다.
 
+## 공구 점검
+
+공구가 점검에서 불합격하면 직전에 합격한 점검 뒤로 이 공구가 작업한 차를 찾아야 합니다. 합격한 순간 공구가 세고 있던 값은 나중에 구할 수 없습니다. 그래서 `check-tool`은 합격 여부와 관계없이 모든 공구 점검을 기록합니다. 설비, 자산 번호, 점검 계기, 절차, 결과와 함께 공구가 센 작업 횟수(`operationCycles`, `readAt`, `quality`, `source`, 선택 항목 `resultId`)를 남깁니다. 횟수를 읽지 못하면 `counter`는 `null`이 되며 점검 자체는 유효합니다. 각 결과는 단위와 한계가 있는 값이나 `passed`로 기록합니다. Sindri는 점검 절차를 갖고 있지 않으므로 한계를 값과 함께 기록하고, 값을 한계와 비교합니다.
+
+이 사건은 차의 검사와 마찬가지로 `bizStep`이 `inspecting`이고 `disposition`이 `conformant` 또는 `non_conformant`인 EPCIS 2.0 `ObjectEvent`입니다. `epcList`에는 공구의 자산 번호가 들어갑니다. 형식은 `sindri/schemas/genealogy-1.7.0.schema.json`이며, 다른 사건은 전과 같은 버전으로 내보냅니다. `operationCycles`는 OPC 40001-1 14.2절의 `OperationCycleCounter`이며, 공구가 멈춰 있다가 돌기 시작할 때마다 1씩 오릅니다.
+
+`withdraw-check`는 점검을 오류로 선언하며, 누가 어떤 이유로 거두는지 함께 기록합니다. 점검 계기가 틀렸던 것으로 밝혀져 합격한 점검을 거둘 때도 이 명령을 씁니다. `link-check`는 `tool-check-failed` 사건의 현재 개정과 불합격한 점검을 잇습니다. 직전에 합격한 점검은 사람이 고르지 않고 Sindri가 찾습니다. 합격한 점검이 없거나, 그사이에 같은 자리에서 다른 공구를 점검했거나 이 공구를 다른 자리에서 점검했다면 `null`이 됩니다. 연결은 `incident-checks.jsonl`에 내보내며 형식은 `sindri/schemas/incident-check-1.0.0.schema.json`입니다.
+
+사건이 개정되거나 철회된 경우, 점검이 거두어진 경우, 늦게 기록한 점검이 직전의 합격이 된 경우에는 연결이 더 이상 유효하지 않으므로 다시 이어야 합니다. `checks <incident>`는 두 점검과 횟수의 차이를 알려 주며, 차이가 없을 때는 그 이유를 답합니다. 의심 구간이 직전 합격보다 늦게 시작하거나 횟수가 줄어든 모순도 함께 밝힙니다.
+
+보류(`hold`)와 출하(`ship`)는 이 기록을 읽지 않습니다. 횟수를 근거로 보류가 풀리는 차량은 없습니다.
+
 ## 도장 층과 건조
 
 `define-product`에 `coats`를 넣으면 차종마다 칠할 층을 아래부터 순서대로 정합니다. 층마다 칠하는 스테이션을 적고, 굽는 층에는 건조로 스테이션과 최소 시간(초)을 함께 적습니다. 작업지시는 만들 때의 목록을 보관합니다.

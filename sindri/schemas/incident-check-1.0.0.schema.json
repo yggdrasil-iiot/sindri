@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sindri:schema:incident-check:1.0.0",
+  "title": "sindri link from a revision of an incident to the check that failed and the last good one before it 1.0.0",
+  "type": "object",
+  "properties": {
+    "source": {"type": "string", "minLength": 1},
+    "incidentId": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 1},
+    "failedCheck": {"$ref": "#/$defs/event"},
+    "passedCheck": {
+      "description": "null if no good check of the same tool at the same place is known before the failed one",
+      "anyOf": [{"$ref": "#/$defs/event"}, {"type": "null"}]
+    },
+    "linkedBy": {"type": "string", "minLength": 1},
+    "why": {"type": "string", "minLength": 1},
+    "at": {"description": "milliseconds since 1970-01-01T00:00:00Z", "type": "integer", "minimum": 0}
+  },
+  "required": ["source", "incidentId", "revision", "failedCheck", "passedCheck", "linkedBy", "why", "at"],
+  "additionalProperties": false,
+  "$defs": {"event": {"type": "string", "pattern": "^urn:sindri:event:[a-z0-9-]+:[0-9]{8,}$"}}
+}
