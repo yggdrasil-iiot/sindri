@@ -1,0 +1,426 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sindri:schema:change:1.1.0",
+  "title": "sindri change 1.1.0",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "opened"
+        },
+        "changeId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,128}$"
+        },
+        "equipment": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._/-]*(:[a-z][a-z0-9._/-]*)*$",
+          "maxLength": 4096
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "openedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "evidenceRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "follows": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,128}$"
+        }
+      },
+      "required": [
+        "event",
+        "changeId",
+        "equipment",
+        "question",
+        "openedBy",
+        "evidenceRef",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "option-proposed"
+        },
+        "changeId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,128}$"
+        },
+        "option": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,128}$"
+        },
+        "proposedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "expected": {
+          "type": "object",
+          "properties": {
+            "measure": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "direction": {
+              "enum": [
+                "up",
+                "down",
+                "same"
+              ]
+            }
+          },
+          "required": [
+            "measure",
+            "direction"
+          ],
+          "additionalProperties": false
+        },
+        "target": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "joiningProcessId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "from": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                }
+              },
+              "required": [
+                "model",
+                "joiningProcessId",
+                "from"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "event",
+        "changeId",
+        "option",
+        "proposedBy",
+        "summary",
+        "why",
+        "expected",
+        "target",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "decided"
+        },
+        "changeId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,128}$"
+        },
+        "adopted": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decidedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "notAdopted": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,128}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "noOtherOption": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "check": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "compare": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "records": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  }
+                },
+                "passes": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "refuseIf": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  }
+                }
+              },
+              "required": [
+                "compare",
+                "records",
+                "passes",
+                "refuseIf"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "event",
+        "changeId",
+        "adopted",
+        "decidedBy",
+        "why",
+        "notAdopted",
+        "noOtherOption",
+        "check",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "reported"
+        },
+        "changeId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,128}$"
+        },
+        "equipment": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._/-]*(:[a-z][a-z0-9._/-]*)*$",
+          "maxLength": 4096
+        },
+        "reportedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "why": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidenceRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "observed": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "from": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "to": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "after": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "until": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              }
+            },
+            "required": [
+              "tag",
+              "from",
+              "to",
+              "after",
+              "until"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "event",
+        "changeId",
+        "equipment",
+        "reportedBy",
+        "why",
+        "evidenceRef",
+        "observed",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "incident-linked"
+        },
+        "changeId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,128}$"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "incidentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "linkedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "event",
+        "changeId",
+        "source",
+        "incidentId",
+        "linkedBy",
+        "why",
+        "at"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

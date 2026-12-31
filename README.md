@@ -196,6 +196,20 @@ python -m sindri --data paint $RELEASE trace urn:sindri:paint:R2
 
 `report-change`는 태그 이력에서 관측된 변경(`tag`, `from`, `to`, `after`, `until`)에 번호를 붙입니다. 관측된 변경 하나에 번호는 하나입니다. 이유를 모르면 `null`로 두고, 기대 효과를 적을 수 없으며 채택된 변경이 되지 않습니다. 변경이 기록되면 `export`가 `changes.jsonl`, `products.jsonl`, `orders.jsonl`, `attestations.jsonl`을 추가로 쓰며, 변경이 없으면 내보내는 파일은 전과 같습니다.
 
+## 신설 논의 기록
+
+공장이 생기기 전에는 Bifrost가 승인한 릴리스가 없습니다. 그런데 되돌리기 어려운 결정은 대부분 이때 나옵니다. `python -m sindri.planning --data 폴더 --site 사이트`는 승인 릴리스 없이 논의와 결정을 따로 둔 기록에 남깁니다. 기록 하나는 사이트 하나에 속합니다.
+
+받는 명령은 `open-change`, `propose-option`, `decide-change` 셋입니다. 안과 결정의 규칙은 '변경 기록' 절과 같습니다. 다만 안에 대상(`target`)을 적지 않고, 설비는 앞으로 쓸 계획인 경로로 적습니다.
+
+내린 결정은 고치지 않습니다. 조건이 바뀌면 새 물음을 열고 `follows`에 앞 물음의 번호를 적습니다. 앞에서 고르지 않은 안과 그 이유는 그대로 남아 있으며, 이 필드가 있는 형식은 `sindri/schemas/change-1.1.0.schema.json`입니다. `apply`는 명령을 기록하고, `export`는 `changes.jsonl`을 씁니다. `why`는 물음 하나가 어떻게 이어져 왔는지와 지금 유효한 결정인지를 보여 줍니다.
+
+## 서명한 기록의 끝
+
+기록의 각 줄에는 앞줄의 해시가 있어 중간을 고치면 드러나지만, 끝에서 몇 줄을 지운 것은 해시만으로 알 수 없습니다. `sign-head --as 이름 --key 키 --out 파일`은 지금까지의 기록 전체의 해시와 줄 수를 Ed25519로 서명한 파일을 씁니다. 이 파일을 다른 사람이 보관합니다.
+
+`check-head 파일 --signed-by 이름 --head-keys 공개키파일`은 그때의 줄이 지금도 그대로 있는지, 그 뒤로 몇 줄이 늘었는지 알려 줍니다. 줄이 없어졌거나 바뀌었으면 종료 코드 1로 끝납니다. 형식은 DSSE 봉투에 담은 in-toto Statement이며, 신설 논의 기록과 운영 기록(`python -m sindri`) 모두에 쓸 수 있습니다.
+
 ## 내보내는 파일
 
 `occupancy.jsonl`(점유), `incidents.jsonl`(품질 사건), `genealogy.jsonl`(계보), `permits.jsonl`(작업 허가)을 내보냅니다. 한 줄이 CloudEvents 1.0 사건 하나입니다. `time`은 일어난 시각, 확장 속성 `knownat`은 Sindri가 접수한 시각입니다.
@@ -213,6 +227,7 @@ Forseti의 `recordings assemble` 명령이 이 파일을 읽습니다.
 | OPC 10031-4 Job Control | 작업지시 상태 이름 |
 | OPC 40450-1 Joining Systems | 체결 프로세스의 개념 |
 | CloudEvents 1.0 | 내보내는 파일의 봉투 |
+| in-toto Statement v1, DSSE | 서명한 기록의 끝 |
 
 ## 라이선스
 

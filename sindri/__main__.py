@@ -3,56 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import heapq
 import json
 import sys
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
-from sindri import approved
+from sindri import approved, heads
 from sindri.attest import attest
+from sindri.commands import record
 from sindri.export import export
 from sindri.genealogy import LOCATION
 from sindri.journal import Journal, JournalError, replace_file
-from sindri.plant import Plant, Refused, millis, stamp
+from sindri.plant import Plant, Refused, stamp
 from sindri.quality import REPAIRED, results
-
-
-def _unique(pairs: list[tuple[str, object]]) -> dict:
-    if len(dict(pairs)) != len(pairs):
-        raise ValueError("a field is given twice")
-    return dict(pairs)
-
-
-def _commands(path: Path) -> Iterator[tuple[int, str, dict]]:
-    with open(path, "rb") as lines:
-        for number, line in enumerate(lines, 1):
-            where = f"{path.name}:{number}"
-            try:
-                command = json.loads(line, object_pairs_hook=_unique)
-                if not isinstance(command, dict):
-                    raise ValueError("not an object")
-                yield millis(command.get("receivedAt")), where, command
-            except (ValueError, Refused) as e:
-                raise Refused(f"{where}: {e}") from e
-
-
-def _apply(plant: Plant, journal: Journal, files: list[Path]) -> int:
-    """Commands of all files in the order they were received; those received together in the order of the files."""
-    recorded = 0
-    for _, where, command in heapq.merge(*map(_commands, files), key=lambda c: c[0]):
-        try:
-            if plant.seen(command):
-                continue
-            records = plant.decide(command)
-        except Refused as e:
-            raise Refused(f"{where}: {e}") from e
-        journal.append(command, records)
-        plant.apply(command, records)
-        recorded += 1
-        print(command["commandId"], flush=True)
-    return recorded
 
 
 def _trace(plant: Plant, material: str) -> dict:
@@ -95,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     verb.add_argument("--key", type=Path, required=True, help="our Ed25519 private key, PKCS#8 in Base64")
     verb.add_argument("--at", help="when the proposal was received; now if left out")
     verb.add_argument("--out", type=Path, required=True)
+    heads.add_verbs(verbs)
     args = parser.parse_args(argv)
     journal = None
     try:
@@ -104,13 +68,15 @@ def main(argv: list[str] | None = None) -> int:
         for entry in journal.entries:
             plant.apply(entry["command"], entry["records"])
         if args.verb == "apply":
-            print(f"{_apply(plant, journal, args.files)} recorded", file=sys.stderr)
+            print(f"{record(plant, journal, args.files)} recorded", file=sys.stderr)
         elif args.verb == "export":
             print(json.dumps(export(journal.entries, rules.stream, args.out)))
         elif args.verb == "attest":
             at = args.at or stamp(time.time_ns() // 1_000_000)
             args.out.parent.mkdir(parents=True, exist_ok=True)
             replace_file(args.out, attest(plant, journal, args.proposal.read_bytes(), args.principal, args.key, args.trusted_keys, at))
+        elif args.verb in heads.VERBS:
+            heads.run(args)
         elif args.verb == "trace":
             print(json.dumps(_trace(plant, args.material)))
         elif args.verb == "checks":

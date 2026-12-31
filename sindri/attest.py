@@ -24,7 +24,7 @@ PREDICATE = "https://github.com/yggdrasil-iiot/bifrost/attestation/command-propo
 MEDIA_TYPE = "application/cloudevents+json"
 
 
-def _key(path: Path) -> Ed25519PrivateKey:
+def signing_key(path: Path) -> Ed25519PrivateKey:
     try:
         key = load_der_private_key(base64.b64decode(path.read_text(encoding="ascii").strip(), validate=True), None)
     except (ValueError, TypeError) as e:
@@ -40,7 +40,7 @@ def _seconds(value: str) -> int:
 
 def attest(plant: Plant, journal: Journal, proposal: bytes, principal: str, key_file: Path, trusted_keys: Path, now: str) -> bytes:
     """The envelope with our signature added. The attestation is on disk before the signature leaves."""
-    key = _key(key_file)
+    key = signing_key(key_file)
     try:
         envelope = json.loads(proposal)
         body = base64.b64decode(envelope["payload"], validate=True)
