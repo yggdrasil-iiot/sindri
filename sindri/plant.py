@@ -71,7 +71,7 @@ def _printable(value: object) -> bool:
     return all(map(_printable, value)) if isinstance(value, list) else not isinstance(value, str) or value.isprintable()
 
 
-def _schema(name: str, sha256: str | None = None) -> Draft202012Validator:
+def load_schema(name: str, sha256: str | None = None) -> Draft202012Validator:
     raw = files("sindri").joinpath("schemas", name).read_bytes()
     if sha256 is not None and hashlib.sha256(raw).hexdigest() != sha256:
         raise ApprovalError(f"the approved binding names another version of {name}")
@@ -82,11 +82,11 @@ class Plant:
     def __init__(self, approved: Approved):
         self.approved = approved
         self._schemas = {
-            "occupancy": _schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
-            "incident": _schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
-            "genealogy": _schema("genealogy-1.7.0.schema.json"),
-            "change": _schema("change-1.0.0.schema.json"),
-            "incident-check": _schema("incident-check-1.0.0.schema.json")}
+            "occupancy": load_schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
+            "incident": load_schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
+            "genealogy": load_schema("genealogy-1.7.0.schema.json"),
+            "change": load_schema("change-1.0.0.schema.json"),
+            "incident-check": load_schema("incident-check-1.0.0.schema.json")}
         self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
         self._source, = approved.occupancy["sources"]
         self.commands: dict[str, bytes] = {}
