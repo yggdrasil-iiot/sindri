@@ -123,11 +123,19 @@ python -m sindri --data data $RELEASE attest proposal.json --as sindri --key sin
 
 공구가 점검에서 불합격하면 직전에 합격한 점검 뒤로 이 공구가 작업한 차를 찾아야 합니다. 합격한 순간 공구가 세고 있던 값은 나중에 구할 수 없습니다. 그래서 `check-tool`은 합격 여부와 관계없이 모든 공구 점검을 기록합니다. 설비, 자산 번호, 점검 계기, 절차, 결과와 함께 공구가 센 작업 횟수(`operationCycles`, `readAt`, `quality`, `source`, 선택 항목 `resultId`)를 남깁니다. 횟수를 읽지 못하면 `counter`는 `null`이 되며 점검 자체는 유효합니다. 각 결과는 단위와 한계가 있는 값이나 `passed`로 기록합니다. Sindri는 점검 절차를 갖고 있지 않으므로 한계를 값과 함께 기록하고, 값을 한계와 비교합니다.
 
-이 사건은 차의 검사와 마찬가지로 `bizStep`이 `inspecting`이고 `disposition`이 `conformant` 또는 `non_conformant`인 EPCIS 2.0 `ObjectEvent`입니다. `epcList`에는 공구의 자산 번호가 들어갑니다. 형식은 `sindri/schemas/genealogy-1.7.0.schema.json`이며, 다른 사건은 전과 같은 버전으로 내보냅니다. `operationCycles`는 OPC 40001-1 14.2절의 `OperationCycleCounter`이며, 공구가 멈춰 있다가 돌기 시작할 때마다 1씩 오릅니다.
+이 사건은 차의 검사와 마찬가지로 `bizStep`이 `inspecting`이고 `disposition`이 `conformant` 또는 `non_conformant`인 EPCIS 2.0 `ObjectEvent`입니다. `epcList`에는 공구의 자산 번호가 들어갑니다. `reading`이 없는 점검과 그 점검을 거둔 기록은 `sindri/schemas/genealogy-1.7.0.schema.json` 형식으로 내보냅니다. `reading`이 있는 점검과 그 점검을 거둔 기록은 `sindri/schemas/genealogy-1.8.0.schema.json` 형식으로 내보내고, 다른 사건은 전과 같은 버전입니다. `operationCycles`는 OPC 40001-1 14.2절의 `OperationCycleCounter`이며, 공구가 멈춰 있다가 돌기 시작할 때마다 1씩 오릅니다.
 
 `withdraw-check`는 점검을 오류로 선언하며, 누가 어떤 이유로 거두는지 함께 기록합니다. 점검 계기가 틀렸던 것으로 밝혀져 합격한 점검을 거둘 때도 이 명령을 씁니다. `link-check`는 `tool-check-failed` 사건의 현재 개정과 불합격한 점검을 잇습니다. 직전에 합격한 점검은 사람이 고르지 않고 Sindri가 찾습니다. 합격한 점검이 없거나, 그사이에 같은 자리에서 다른 공구를 점검했거나 이 공구를 다른 자리에서 점검했다면 `null`이 됩니다. 연결은 `incident-checks.jsonl`에 내보내며 형식은 `sindri/schemas/incident-check-1.0.0.schema.json`입니다.
 
-사건이 개정되거나 철회된 경우, 점검이 거두어진 경우, 늦게 기록한 점검이 직전의 합격이 된 경우에는 연결이 더 이상 유효하지 않으므로 다시 이어야 합니다. `checks <incident>`는 두 점검과 횟수의 차이를 알려 주며, 차이가 없을 때는 그 이유를 답합니다. 의심 구간이 직전 합격보다 늦게 시작하거나 횟수가 줄어든 모순도 함께 밝힙니다.
+사건이 개정되거나, 이어 둔 불합격 점검이 거두어지거나, 직전 합격 점검이 달라지면 연결이 더는 유효하지 않아 다시 이어야 합니다. 철회한 사건에는 점검을 이을 수 없습니다. 그 밖의 점검이나 단절이 등록되거나 거두어지면 연결은 그대로이고 횟수의 답만 달라질 수 있습니다.
+
+자산 번호가 같아도 횟수를 세는 구성품은 교체될 수 있습니다. 그러면 두 횟수의 차이는 작업 횟수가 아닙니다. 그래서 `check-tool`은 선택 항목 `reading`을 받습니다. `reading`에는 서버에서 읽은 시각(`observedAt`)과 구성품의 식별 정보(`identity`: `productInstanceUri`, `serialNumber`, `manufacturer`, `model`)를 담습니다. 이름은 OPC 40001-1 8절의 `Identification`을 따릅니다. 값이 있었지만 남기지 못한 항목은 `unread`에 까닭(`bad-quality` 또는 `not-printable`)과 함께 적습니다. 값이 `null`인데 `unread`에 없으면 구성품이 주지 않는 항목입니다. `source`에는 읽은 원본의 digest를 반드시 적어야 하고, `counter`가 있으면 `counter`의 `source`와 같아야 합니다. `reading`이 있으면 횟수의 시각(`readAt`)이나 서버에서 읽은 시각(`observedAt`)이 명령을 받은 시각보다 늦어도 점검을 거부하지 않습니다.
+
+구성품을 바꾸거나 횟수를 초기화한 사실은 사람이 `report-counter-break`로 등록합니다. 정확한 시각을 모르면 그랬을 수 있는 구간을 `happenedFrom`과 `happenedTo`에 넓게 적습니다. 잘못 등록한 것은 `withdraw-counter-break`로 거둡니다. 기록은 `counter-breaks.jsonl`에 내보냅니다. 형식은 `sindri/schemas/counter-break-1.0.0.schema.json`입니다. 등록한 단절이 없어도 이 파일은 빈 채로 늘 있습니다. 파일을 잃어버린 것과 단절이 없는 것을 구분하기 위해서입니다.
+
+`checks <incident>`는 두 점검과 횟수의 차이를 알려 줍니다. `operationCycles`는 확정된 차이입니다. 두 점검에서 읽은 `productInstanceUri`가 같고, 두 점검을 읽은 시각을 알며, 기록에 반대되는 것이 없을 때만 값이 있습니다. `unverifiedCycles`는 같은 구성품이라는 근거가 부족할 때의 차이와 그 이유를 담습니다. `productInstanceUri`를 주지 않는 공구는 확정된 답이 나오지 않습니다. 두 항목 가운데 많아야 하나에만 값이 있습니다. 두 점검 중 하나라도 횟수를 읽지 못했거나 품질이 좋지 않으면 `operationCycles`와 `unverifiedCycles`가 둘 다 `null`이고 `why`에 이유가 있습니다. 이 공구나 이 자리에 등록된 단절이 두 점검 사이에 걸치거나, 다른 구성품이 보였거나, 횟수나 읽은 순서가 어긋나도 마찬가지입니다. 이 공구나 이 자리의 다른 점검도 두 읽기 사이에 횟수를 읽었을 수 있으면 함께 봅니다. `contradictions`에는 기록끼리 어긋난 것과 의심 구간이 직전 합격보다 늦게 시작한 것을 적습니다. 의심 구간의 모순은 숫자를 막지 않습니다. `notes`에는 답을 막지 않지만 사람이 알아야 할 것을 적습니다.
+
+기록에 없는 교체나 초기화는 Sindri가 알 수 없습니다. 구성품을 바꾸거나 횟수를 초기화하면 사람이 단절을 등록해야 합니다. 점검을 거두면 그 점검의 읽기도 판정에서 빠집니다. 거둘 때는 그사이에 구성품을 바꿨는지 확인하고, 바꿨으면 단절을 등록합니다.
 
 보류(`hold`)와 출하(`ship`)는 이 기록을 읽지 않습니다. 횟수를 근거로 보류가 풀리는 차량은 없습니다.
 

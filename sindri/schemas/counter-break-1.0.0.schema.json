@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sindri:schema:counter-break:1.0.0",
+  "title": "sindri break of the count of a tool: the part that counts was replaced or its count was set back, or that report was withdrawn 1.0.0",
+  "type": "object",
+  "properties": {
+    "breakId": {"type": "string", "pattern": "^urn:sindri:counter-break:[a-z0-9-]+:[0-9]{8,}$"},
+    "status": {"enum": ["reported", "withdrawn"]},
+    "equipment": {"type": "string", "minLength": 1},
+    "asset": {"type": "string", "pattern": "^urn:sindri:asset:[A-Za-z0-9.-]+$"},
+    "happenedFrom": {"description": "with happenedTo the time it may have happened in, both included. The same twice if it is known.", "$ref": "#/$defs/time"},
+    "happenedTo": {"$ref": "#/$defs/time"},
+    "reportedBy": {"type": "string", "minLength": 1},
+    "evidenceRef": {"type": "string", "minLength": 1},
+    "withdrawnBy": {"type": "string", "minLength": 1},
+    "why": {"type": "string", "minLength": 1},
+    "at": {"description": "milliseconds since 1970-01-01T00:00:00Z", "type": "integer", "minimum": 0}
+  },
+  "required": ["breakId", "status", "why", "at"],
+  "oneOf": [
+    {"properties": {"status": {"const": "reported"}, "withdrawnBy": false}, "required": ["equipment", "asset", "happenedFrom", "happenedTo", "reportedBy", "evidenceRef"]},
+    {"properties": {"status": {"const": "withdrawn"}, "equipment": false, "asset": false, "happenedFrom": false, "happenedTo": false, "reportedBy": false, "evidenceRef": false}, "required": ["withdrawnBy"]}
+  ],
+  "additionalProperties": false,
+  "$defs": {"time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"}}
+}
