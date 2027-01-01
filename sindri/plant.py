@@ -20,7 +20,8 @@ from jsonschema import Draft202012Validator
 from sindri.approved import Approved, ApprovalError
 from sindri.carriers import IDENTITY, PAINT, Carriers
 from sindri.changes import Changes
-from sindri.checks import CHECK, COUNTER, WITHDRAWN
+from sindri.checks import WITHDRAWN
+from sindri.continuity import BAD, CHECK, COMPONENT, COUNTER, READING, SERIAL, UNPRINTABLE, URI
 from sindri.genealogy import LOCATION, NUMBER, START, UNIT, Genealogy
 from sindri.journal import encode
 from sindri.quality import CHARACTERISTIC, CONFORMS, REPAIRED
@@ -32,7 +33,7 @@ ASSET = "urn:sindri:asset:"
 INCORRECT_DATA = "urn:epcglobal:cbv:er:incorrect_data"
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 _COMMON = {"commandId", "receivedAt", "op"}
-_OPTIONAL = {"define-product": {"parts", "inspections", "coats", "changeId"}, "create-order": {"operations", "model"}, "transform": {"model", "partNumber", "station", "startedAt"},
+_OPTIONAL = {"define-product": {"parts", "inspections", "coats", "changeId"}, "create-order": {"operations", "model"}, "check-tool": {"reading"}, "transform": {"model", "partNumber", "station", "startedAt"},
              "paint": {"repaintReason", "station", "startedAt", "layer"}}
 _NAME = re.compile(r"[A-Za-z0-9.-]+")
 _UNECE = re.compile(r"[A-Z0-9]{2,3}")
@@ -84,9 +85,10 @@ class Plant:
         self._schemas = {
             "occupancy": load_schema("occupancy-1.0.0.schema.json", approved.occupancy["format"]["schemaSha256"]),
             "incident": load_schema("incident-1.0.0.schema.json", approved.incident["format"]["schemaSha256"]),
-            "genealogy": load_schema("genealogy-1.7.0.schema.json"),
+            "genealogy": load_schema("genealogy-1.8.0.schema.json"),
             "change": load_schema("change-1.0.0.schema.json"),
-            "incident-check": load_schema("incident-check-1.0.0.schema.json")}
+            "incident-check": load_schema("incident-check-1.0.0.schema.json"),
+            "counter-break": load_schema("counter-break-1.0.0.schema.json")}
         self._unit_id = re.compile(approved.occupancy["identity"]["pattern"])
         self._source, = approved.occupancy["sources"]
         self.commands: dict[str, bytes] = {}
@@ -136,6 +138,8 @@ class Plant:
             "check-tool": (self._check_tool, {"happenedAt", "startedAt", "equipment", "asset", "gauge", "procedure", "results", "counter"}),
             "withdraw-check": (self._withdraw_check, {"eventId", "withdrawnBy", "why"}),
             "link-check": (self._link_check, {"source", "incidentId", "revision", "failedCheck", "linkedBy", "why"}),
+            "report-counter-break": (self._report_break, {"equipment", "asset", "happenedFrom", "happenedTo", "why", "reportedBy", "evidenceRef"}),
+            "withdraw-counter-break": (self._withdraw_break, {"breakId", "withdrawnBy", "why"}),
             "ship": (self._ship, {"happenedAt", "unitId"}),
             "receive-coils": (self._receive_coils, {"happenedAt", "epcList"}),
             "transform": (self._transform, {"happenedAt", "inputEPCList", "inputQuantityList", "outputEPCList",
@@ -202,6 +206,8 @@ class Plant:
                     self.changes.apply(data)
                 case "incident-check":
                     self.genealogy.checks.links[data["source"], data["incidentId"]] = data
+                case "counter-break":
+                    self.genealogy.checks.apply_break(data)
 
     # -- work orders ---------------------------------------------------------------------------------
     # State names from OPC UA Job Control (OPC 10031-4).
@@ -772,11 +778,37 @@ class Plant:
             need(isinstance(counted, dict) and counted.keys() - {"resultId"} == {"operationCycles", "readAt", "quality", "source"},
                  "counter takes exactly operationCycles, readAt, quality, source and, if there is one, resultId, or is null")
             need(type(counted["operationCycles"]) is int and counted["operationCycles"] >= 0, "operationCycles is a whole number")
-            need(millis(counted["readAt"]) <= now, "the count was read after it was received")
+            # A tool whose clock is ahead must not cost the check. Without a reading it is refused as it always was.
+            need(millis(counted["readAt"]) <= now or "reading" in c, "the count was read after it was received")
             more[COUNTER] = counted
+        if "reading" in c:
+            more[READING] = self._reading(c["reading"], counted)
         return self._material(c, now, "ObjectEvent", action="OBSERVE", bizStep="inspecting", epcList=[ASSET + c["asset"]],
                               disposition="conformant" if all(r[CONFORMS] for r in reports) else "non_conformant", readPoint={"id": LOCATION + station},
                               sensorElementList=[{"sensorReport": reports}], **{START: stamp(began), CHECK: {k: c[k] for k in ("equipment", "gauge", "procedure")}}, **more)
+
+    @staticmethod
+    def _reading(r: object, counted: dict | None) -> dict:
+        """Which component counted, and when the server was asked. What is null and not in unread is what the component does not give."""
+        need(isinstance(r, dict) and r.keys() - {"serverStartedAt"} == {"observedAt", "source", "identity", "unread"},
+             "reading takes exactly observedAt, source, identity, unread and, if it was read, serverStartedAt")
+        for at in ([] if r["observedAt"] is None else [r["observedAt"]]) + ([r["serverStartedAt"]] if "serverStartedAt" in r else []):
+            millis(at)
+        need(isinstance(r["source"], str) and r["source"], "source of the reading is a text")
+        need(counted is None or counted["source"] == r["source"], "the count and the reading have two sources")
+        given, unread = r["identity"], r["unread"]
+        need(isinstance(given, dict) and given.keys() == set(COMPONENT), f"identity takes exactly {', '.join(COMPONENT)}")
+        for name, value in given.items():
+            text = value
+            if name not in (URI, SERIAL) and value is not None:
+                need(isinstance(value, dict) and value.keys() == {"text", "locale"}, f"{name} takes exactly text and locale, or is null")
+                text = value["text"]
+                need(value["locale"] is None or isinstance(value["locale"], str), f"locale of {name} is a text or null")
+            need(text is None and value is None or isinstance(text, str) and text, f"{name} is a text or null")
+        need(isinstance(unread, dict) and unread.keys() <= set(COMPONENT) and all(why in (BAD, UNPRINTABLE) for why in unread.values()),
+             f"unread says {BAD} or {UNPRINTABLE} for what is in identity")
+        need(all(given[name] is None for name in unread), "a value that was not kept is null")
+        return r
 
     @staticmethod
     def _tool_result(r: object) -> dict:
@@ -817,6 +849,22 @@ class Plant:
         need(last is None or last["failedCheck"] != c["failedCheck"] or checks.stale(last, i), "that check is linked already")
         return [{"type": "incident-check", "data": {k: c[k] for k in ("source", "incidentId", "revision", "failedCheck")}
                  | {"passedCheck": passed and passed["eventID"], "linkedBy": c["linkedBy"], "why": c["why"], "at": now}}]
+
+    def _report_break(self, c: dict, now: int) -> list[dict]:
+        """The part that counts was replaced or its count was set back. Who does not know when gives the time it may have been in."""
+        self._station_of(c["equipment"])
+        need(isinstance(c["asset"], str) and _NAME.fullmatch(c["asset"]), "asset is letters, digits, dots and hyphens")
+        need(all(isinstance(c[k], str) and c[k] for k in ("why", "reportedBy", "evidenceRef")), "why, reportedBy and evidenceRef are texts")
+        need(millis(c["happenedFrom"]) <= millis(c["happenedTo"]) <= now, "it began before it ended, and ended before it was received")
+        number = self.genealogy.checks.reported + 1
+        return [{"type": "counter-break", "data": {
+            "breakId": f"urn:sindri:counter-break:{self.approved.stream}:{number:08d}", "status": "reported", "equipment": c["equipment"],
+            "asset": ASSET + c["asset"], **{k: c[k] for k in ("happenedFrom", "happenedTo", "why", "reportedBy", "evidenceRef")}, "at": now}}]
+
+    def _withdraw_break(self, c: dict, now: int) -> list[dict]:
+        need(all(isinstance(c[k], str) and c[k] for k in ("breakId", "withdrawnBy", "why")), "breakId, withdrawnBy and why are texts")
+        need(c["breakId"] in self.genealogy.checks.breaks, f"{c['breakId']} is not a valid break")
+        return [{"type": "counter-break", "data": {"breakId": c["breakId"], "status": "withdrawn", "withdrawnBy": c["withdrawnBy"], "why": c["why"], "at": now}}]
 
     def between_checks(self, incident_id: str) -> dict:
         need(incident_id in self.incidents, f"no incident {incident_id}")

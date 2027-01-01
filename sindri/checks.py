@@ -6,9 +6,8 @@ had later, so every check is recorded. Nothing here lets a car go: ``hold`` and 
 
 from __future__ import annotations
 
-START = "sindri:startTime"
-CHECK = "sindri:check"
-COUNTER = "sindri:counter"
+from sindri.continuity import CHECK, START, judge, remarks
+
 WITHDRAWN = "sindri:withdrawn"
 
 
@@ -16,12 +15,21 @@ class Checks:
     def __init__(self) -> None:
         self.events: dict[str, dict] = {}             # event id -> a check that was not withdrawn
         self.links: dict[tuple[str, str], dict] = {}  # (source, incident id) -> its last link
+        self.breaks: dict[str, dict] = {}             # break id -> a break of a count that was not withdrawn
+        self.reported = 0                             # breaks ever reported, which numbers them
 
     def apply(self, event: dict) -> None:
         if "errorDeclaration" in event:
             del self.events[event["eventID"]]
         else:
             self.events[event["eventID"]] = event
+
+    def apply_break(self, data: dict) -> None:
+        if data["status"] == "withdrawn":
+            del self.breaks[data["breakId"]]
+        else:
+            self.breaks[data["breakId"]] = data
+            self.reported += 1
 
     def passed_before(self, failed: dict) -> dict | None:
         """The last good check of the tool before this one. None if there is none, or if another tool was checked in its place or
@@ -57,15 +65,10 @@ class Checks:
         if why := self.stale(link, incident):
             return {"linked": False, "why": why}
         failed, passed = self.events[link["failedCheck"]], self.events.get(link["passedCheck"])
-        answer = {"linked": True, "failedCheck": failed["eventID"], "passedCheck": link["passedCheck"], "operationCycles": None, "contradictions": []}
+        answer = {"linked": True, "failedCheck": failed["eventID"], "passedCheck": link["passedCheck"]}
         if passed is None:
-            return answer | {"why": "no good check of this tool is known before it"}
+            return answer | {"operationCycles": None, "unverifiedCycles": None, "contradictions": [], "notes": remarks(failed), "why": "no good check of this tool is known before it"}
+        said = judge(passed, failed, list(self.events.values()), list(self.breaks.values()))
         if stamp(incident["suspectFrom"]) > passed["eventTime"]:
-            answer["contradictions"].append(f"the incident is suspect from {stamp(incident['suspectFrom'])}, and the last good check ended at {passed['eventTime']}")
-        counts = [e[COUNTER]["operationCycles"] if e.get(COUNTER, {}).get("quality") == "good" else None for e in (passed, failed)]
-        if None in counts:
-            return answer | {"why": "the count was not read at both checks"}
-        if counts[1] < counts[0]:
-            answer["contradictions"].append(f"the count went from {counts[0]} back to {counts[1]}")
-            return answer | {"why": "the count went back"}
-        return answer | {"operationCycles": counts[1] - counts[0]}
+            said["contradictions"].insert(0, f"the incident is suspect from {stamp(incident['suspectFrom'])}, and the last good check ended at {passed['eventTime']}")
+        return answer | said

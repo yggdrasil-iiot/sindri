@@ -45,8 +45,8 @@ def test_ten_runs_give_the_same_bytes(tmp_path):
 
     with ThreadPoolExecutor(5) as pool:
         first, *others = pool.map(run, range(10))
-    assert set(first) == {"journal.jsonl", "occupancy.jsonl", "incidents.jsonl", "genealogy.jsonl"}
-    assert all(first[name] for name in first)
+    assert set(first) == {"journal.jsonl", "occupancy.jsonl", "incidents.jsonl", "genealogy.jsonl", "counter-breaks.jsonl"}
+    assert [name for name in first if not first[name]] == ["counter-breaks.jsonl"]
     assert len(others) == 9 and all(other == first for other in others)
 
 

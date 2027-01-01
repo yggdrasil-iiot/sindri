@@ -16,6 +16,12 @@ SOURCE = "qms"
 RULES = rules()
 
 
+def reading(second, uri="urn:tool:A", serial="S-1", maker="ACME", model="N-50", unread=(), source="urn:m:1", **more):
+    """second: when the server was read, None if that is not known. unread: names and why they were not kept."""
+    identity = {"productInstanceUri": uri, "serialNumber": serial, "manufacturer": maker and {"text": maker, "locale": "en"}, "model": model and {"text": model, "locale": None}}
+    return {"observedAt": None if second is None else at(second), "source": source, "identity": identity | dict.fromkeys(dict(unread)), "unread": dict(unread)} | more
+
+
 class Line:
     def __init__(self, base):
         self.base, self.now, self.plant, self.entries = base, 0, Plant(RULES), []
@@ -33,10 +39,12 @@ class Line:
         return 0
 
     def check(self, second, good=True, cycles=0, equipment=TOOL, asset="NR-0117", **changed):
-        """Ends five seconds after it began. Returns the id of its event."""
+        """Ends five seconds after it began, and the same component counts at each. reading=None leaves the reading out. Returns the id of its event."""
         counter = cycles if cycles is None else {"operationCycles": cycles, "readAt": at(second - 1), "quality": "good", "source": "urn:m:1"}
         given = {"happenedAt": at(second + 5), "startedAt": at(second), "equipment": equipment, "asset": asset, "gauge": "TG-3", "procedure": "TC-12.2", "counter": counter,
-                 "results": [{"characteristic": "torque", "value": 45.0 if good else 39.0, "uom": "NU", "min": 42, "max": 48}]} | changed
+                 "results": [{"characteristic": "torque", "value": 45.0 if good else 39.0, "uom": "NU", "min": 42, "max": 48}], "reading": reading(second - 1)} | changed
+        if given["reading"] is None:
+            del given["reading"]
         if self.give("check-tool", **given):
             return None
         return self.exported("genealogy")[-1]["data"]["eventID"]
@@ -70,7 +78,7 @@ def linked(line):
 
 
 def test_a_good_check_is_recorded_too(line):
-    line.check(100, cycles=20)
+    line.check(100, cycles=20, reading=None)
     event, = line.exported("genealogy")
     assert event["dataschema"] == "urn:sindri:schema:genealogy:1.7.0"
     assert (event["data"]["epcList"], event["data"]["bizStep"], event["data"]["disposition"]) == (["urn:sindri:asset:NR-0117"], "inspecting", "conformant")
@@ -79,7 +87,8 @@ def test_a_good_check_is_recorded_too(line):
 
 
 def test_the_count_between_the_two_checks(linked):
-    assert linked.checks() == {"revision": 1, "linked": True, "failedCheck": linked.bad, "passedCheck": linked.good, "operationCycles": 7, "contradictions": []}
+    assert linked.checks() == {"revision": 1, "linked": True, "failedCheck": linked.bad, "passedCheck": linked.good, "operationCycles": 7,
+                               "unverifiedCycles": None, "contradictions": [], "notes": []}
     link, = linked.exported("incident-checks")
     assert (link["dataschema"], link["type"]) == ("urn:sindri:schema:incident-check:1.0.0", "sindri.incident-check.recorded")
     assert (link["data"]["failedCheck"], link["data"]["passedCheck"], link["data"]["linkedBy"]) == (linked.bad, linked.good, "quality")
@@ -145,7 +154,7 @@ def test_what_contradicts_the_incident_is_said(line):
     assert [line.incident(200, 505), line.link(bad)] == [0, 0]
     said = line.checks()
     assert said["operationCycles"] is None and said["contradictions"] == [
-        f"the incident is suspect from {at(200)}, and the last good check ended at {at(105)}", "the count went from 9 back to 4"]
+        f"the incident is suspect from {at(200)}, and the last good check ended at {at(105)}", f"the count went back: 9 at {line.exported('genealogy')[0]['data']['eventID']}, then 4 at {bad}"]
 
 
 @pytest.mark.parametrize("counter", [None, {"operationCycles": 9, "readAt": at(499), "quality": "bad", "source": "urn:m:1"}])
@@ -153,14 +162,15 @@ def test_a_count_that_was_not_read_is_no_count(line, counter):
     line.check(100, cycles=1)
     bad = line.check(500, good=False, counter=counter)
     assert [line.incident(100, 505), line.link(bad)] == [0, 0]
-    assert (line.checks()["operationCycles"], line.checks()["why"]) == (None, "the count was not read at both checks")
+    assert (line.checks()["operationCycles"], line.checks()["why"]) == (
+        None, "there are not two good counts: " + (f"{bad} has a count of bad quality" if counter else f"no count was read at {bad}"))
 
 
 @pytest.mark.parametrize("wrong", [
-    {"asset": "NR 1"}, {"gauge": ""}, {"equipment": STATION + "9"}, {"startedAt": at(105)}, {"results": []}, {"happenedAt": at(9000)},
+    {"asset": "NR 1"}, {"gauge": ""}, {"equipment": STATION + "9"}, {"startedAt": at(105)}, {"results": []}, {"happenedAt": at(3599)},
     {"results": [{"characteristic": "torque", "value": 45, "uom": "NU"}]}, {"results": [{"characteristic": "torque", "passed": True, "min": 1}]},
     {"results": [{"characteristic": "torque", "passed": True}] * 2}, {"results": [{"characteristic": "torque", "value": 45, "uom": "NU", "min": 48, "max": 42}]},
-    {"counter": {"operationCycles": -1, "readAt": at(1), "quality": "good", "source": "x"}}, {"counter": {"operationCycles": 1, "readAt": at(9000), "quality": "good", "source": "x"}},
+    {"counter": {"operationCycles": -1, "readAt": at(1), "quality": "good", "source": "x"}}, {"counter": {"operationCycles": 1, "readAt": at(3599), "quality": "good", "source": "x"}},
     {"counter": {"operationCycles": True, "readAt": at(1), "quality": "good", "source": "x"}}, {"counter": {"operationCycles": 1, "readAt": at(1), "quality": "fine", "source": "x"}},
     {"counter": {"operationCycles": 1, "readAt": at(1), "quality": "good", "source": "x", "sequenceNumber": "7"}}])
 def test_a_check_is_refused(line, wrong):

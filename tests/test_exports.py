@@ -17,5 +17,6 @@ PAINT = [ROOT / "examples/paint.jsonl", ROOT / "examples/paint-correction.jsonl"
 def test_the_exported_bytes(tmp_path, commands, sha256):
     assert sindri(tmp_path / "data", "apply", *commands) == 0
     assert sindri(tmp_path / "data", "export", "--out", tmp_path / "out") == 0
-    files = b"".join(p.name.encode() + b"\n" + p.read_bytes() for p in sorted((tmp_path / "out").iterdir()))
+    assert (tmp_path / "out/counter-breaks.jsonl").read_bytes() == b"", "newer than these sums, and there although nobody reported a break"
+    files = b"".join(p.name.encode() + b"\n" + p.read_bytes() for p in sorted((tmp_path / "out").iterdir()) if p.name != "counter-breaks.jsonl")
     assert hashlib.sha256(files).hexdigest() == sha256

@@ -10,31 +10,32 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from sindri.carriers import PAINT
-from sindri.checks import CHECK
+from sindri.continuity import CHECK, READING
 from sindri.genealogy import NUMBER
 from sindri.journal import encode, replace_file
 from sindri.plant import millis, stamp
 
 FILES = {"occupancy": "occupancy.jsonl", "incident": "incidents.jsonl", "genealogy": "genealogy.jsonl",
          "permit": "permits.jsonl", "change": "changes.jsonl", "product": "products.jsonl", "order": "orders.jsonl", "attestation": "attestations.jsonl",
-         "incident-check": "incident-checks.jsonl"}
+         "incident-check": "incident-checks.jsonl", "counter-break": "counter-breaks.jsonl"}
 # What leads from a change to the commands made for it. These files exist once a change is recorded.
 _OF_CHANGES = ("change", "product", "order", "attestation")
 _SCHEMA = {"occupancy": "urn:forseti:schema:occupancy:1.0.0", "incident": "urn:forseti:schema:incident:1.0.0",
            "genealogy": "urn:sindri:schema:genealogy:1.1.0", "permit": "urn:bifrost:schema:work-permit:1.0.0", "change": "urn:sindri:schema:change:1.0.0",
-           "incident-check": "urn:sindri:schema:incident-check:1.0.0"}
+           "incident-check": "urn:sindri:schema:incident-check:1.0.0", "counter-break": "urn:sindri:schema:counter-break:1.0.0"}
 _LOCATED = "urn:sindri:schema:genealogy:1.2.0"  # only an event that says where it happened needs the newer version
 _ASSEMBLED = "urn:sindri:schema:genealogy:1.3.0"  # and so do parts
 _INSPECTED = "urn:sindri:schema:genealogy:1.4.0"  # and inspection, repair and shipping
 _LAYERED = "urn:sindri:schema:genealogy:1.5.0"  # and a coat that names its layer
 _MADE = "urn:sindri:schema:genealogy:1.6.0"  # and a part that was made here
 _CHECKED = "urn:sindri:schema:genealogy:1.7.0"  # and the check of a tool
+_READ = "urn:sindri:schema:genealogy:1.8.0"  # and one that says which component counted
 _EVENT = {"permit": "work-permit"}
 
 
 def _schema(kind: str, data: dict) -> str:
     if kind == "genealogy" and CHECK in data:
-        return _CHECKED
+        return _READ if READING in data else _CHECKED
     if kind == "genealogy" and NUMBER in data.get("ilmd", {}):
         return _MADE
     if kind == "genealogy" and "layer" in data.get(PAINT, {}):
@@ -49,7 +50,7 @@ def _schema(kind: str, data: dict) -> str:
 def _time(kind: str, data: dict, known: str) -> str:
     if kind in ("permit", "attestation"):
         return known
-    if kind in _OF_CHANGES or kind == "incident-check":
+    if kind in _OF_CHANGES or kind in ("incident-check", "counter-break"):
         return stamp(data["at"])
     return data["eventTime"] if kind == "genealogy" else stamp(data["revisionEventTime" if kind == "incident" else "eventTime"])
 
@@ -70,6 +71,7 @@ def events(entries: list[dict], stream: str) -> Iterator[tuple[str, bytes]]:
 
 def export(entries: list[dict], stream: str, folder: Path) -> dict[str, int]:
     lines: dict[str, list[bytes]] = {kind: [] for kind in FILES if kind not in ("permit", "incident-check", *_OF_CHANGES)}  # these exist once there is one
+    # counter-breaks.jsonl is always there: that nobody reported a break is something else than that the file got lost.
     for kind, event in events(entries, stream):
         lines.setdefault(kind, []).append(event + b"\n")
     if "change" not in lines:
